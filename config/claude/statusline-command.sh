@@ -212,3 +212,10 @@ if [ -n "$git_info" ]; then
 fi
 
 printf "%b\n" "$line"
+
+# ---------- /matrix run, on a second line ----------
+# Prints nothing unless a /matrix router in this session wrote its status file.
+matrix_script="$HOME/.claude/skills/matrix/scripts/statusline.py"
+if [ -f "$matrix_script" ]; then
+  printf '%s' "$input" | python3 -I "$matrix_script" 2>/dev/null
+fi

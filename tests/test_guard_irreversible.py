@@ -281,6 +281,68 @@ def test_still_blocks_spacectl_writes(command: str, reason: str, tmp_path: Path)
     assert result.stdout == ""
 
 
+PERL_ALARM = "perl -e 'alarm 86400; exec @ARGV'"
+
+WRAPPED_BLOCKED = [
+    (f"timeout 1200 spacectl stack preview --id prod-x --sha {SHA} --tail", SPACELIFT_REASON),
+    ("timeout -s KILL -k 5 60 spacectl stack deploy --id x", SPACELIFT_REASON),
+    ("timeout --signal=TERM 60 spacectl stack confirm --id x --run y", SPACELIFT_REASON),
+    ("env SPACELIFT_API_KEY_ENDPOINT=x spacectl stack deploy --id x", SPACELIFT_REASON),
+    ("env -u HOME -i A=1 spacectl stack preview --id x", SPACELIFT_REASON),
+    ("env -C /tmp spacectl stack preview --id x", SPACELIFT_REASON),
+    ("env -S 'spacectl stack deploy --id x'", SPACELIFT_REASON),
+    ("env -S'spacectl stack deploy --id x'", SPACELIFT_REASON),
+    (f"{PERL_ALARM} spacectl stack preview --id x", SPACELIFT_REASON),
+    ("nice -n 10 spacectl stack deploy --id x", SPACELIFT_REASON),
+    ("nohup spacectl stack deploy --id x", SPACELIFT_REASON),
+    ("exec -a name spacectl stack deploy --id x", SPACELIFT_REASON),
+    ("timeout 60 env A=1 nice -n 5 spacectl stack deploy --id x", SPACELIFT_REASON),
+    ("timeout 60 bash -c 'spacectl stack deploy --id x'", SPACELIFT_REASON),
+    ("timeout 600 gh pr merge 12 --squash", PIN_REASON),
+    (f"{PERL_ALARM} gh api -X PUT repos/o/r/pulls/12/merge", REST_REASON),
+    (
+        'timeout 60 gh api graphql -f query=\'mutation { mergePullRequest(input: {pullRequestId: "X"}) '
+        "{ clientMutationId } }'",
+        GRAPHQL_REASON,
+    ),
+]
+
+
+# Protects: a wrapper that runs the next command, such as timeout, env, or perl -e 'exec @ARGV', does not hide
+# a guarded command. The guard checks the command behind it, for gh, spacectl, and GraphQL alike.
+# Bug caught (a /neo run, 2026-11-30): `timeout 1200 spacectl stack preview ...` passed the guard and started a
+# real Spacelift proposed run, because the guard read the duration `1200` as the program.
+@pytest.mark.parametrize(("command", "reason"), WRAPPED_BLOCKED)
+def test_blocks_guarded_commands_behind_exec_wrappers(command: str, reason: str, tmp_path: Path):
+    result = run_guard(bash(command, tmp_path), tmp_path)
+    assert result.returncode == 2, f"should block: {command}\n{result.stderr}"
+    assert reason in result.stderr
+    assert result.stdout == ""
+
+
+WRAPPED_ALLOWED = [
+    "timeout 60 spacectl stack run list --id x",
+    "env A=1 spacectl stack show --id x",
+    "nice -n 10 spacectl whoami",
+    f"{PERL_ALARM} gh pr view 12",
+    f"{PERL_ALARM} sh -c 'until gh api repos/o/r/pulls/12/reviews --jq length | grep -q 1; do sleep 300; done'",
+    f"timeout 600 gh pr merge 12 --squash --match-head-commit {SHA}",
+    "timeout 5 sleep 1",
+    "perl -e 'print 1' file.txt",
+]
+
+
+# Protects: read commands behind a wrapper still run, such as open-pr's perl alarm wrapper around gh reads.
+# Bug caught: an unwrap that reads a wrapper option, such as the perl code or the timeout duration, as the
+# command, or that blocks every wrapped call.
+@pytest.mark.parametrize("command", WRAPPED_ALLOWED)
+def test_allows_reads_behind_exec_wrappers(command: str, tmp_path: Path):
+    result = run_guard(bash(command, tmp_path), tmp_path)
+    assert result.returncode == 0, f"should allow: {command}\n{result.stderr}"
+    assert result.stderr == ""
+    assert result.stdout == ""
+
+
 def test_allows_other_tools(tmp_path: Path):
     stdin = json.dumps({"tool_name": "Edit", "tool_input": {"file_path": "x", "new_string": "gh pr merge 1"}})
     result = run_guard(stdin, tmp_path)

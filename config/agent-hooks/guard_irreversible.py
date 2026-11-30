@@ -16,6 +16,8 @@ A heredoc body is input, so its quoting is not checked, unless a body names gh, 
 Then, when a shell or a guarded command reads the body, the whole call is checked as written, and bad quoting fails
 closed. When another command reads it, such as `cat > file`, only the body lines that may hold a guarded command
 are checked, so a prose line such as "Don't run `gh pr merge`" does not block the call.
+A wrapper that runs the next command, such as timeout, env, nice, or perl -e 'exec @ARGV', is skipped,
+so the guard checks the command behind it.
 `command -v` and `command -V` only look a name up, so the guard does not check the name as a command.
 It fails closed: bad input or any error blocks the call.
 It is a guardrail against mistakes, not a security boundary: shell tricks such as eval or variables get past it.
@@ -36,7 +38,20 @@ SHELL_TOOLS = frozenset({"Bash", "exec_command", "shell"})
 SHA = re.compile(r"[0-9a-fA-F]{40}")
 PUNCTUATION = "();<>|&`\n"
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-WRAPPERS = frozenset({"command", "env", "sudo", "time", "nohup", "exec"})
+# Commands that run the command after their own words. Each maps to (flags that take a separate value,
+# operands before the command): `timeout 60 cmd` has one operand, the duration. perl counts as a wrapper
+# because `perl -e 'alarm N; exec @ARGV' cmd` runs cmd. env -S splits its value into words.
+WRAPPERS: dict[str, tuple[frozenset[str], int]] = {
+    "command": (frozenset(), 0),
+    "env": (frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}), 0),
+    "exec": (frozenset({"-a"}), 0),
+    "nice": (frozenset({"-n", "--adjustment"}), 0),
+    "nohup": (frozenset(), 0),
+    "perl": (frozenset({"-e", "-E"}), 0),
+    "sudo": (frozenset({"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt", "-C", "-D"}), 0),
+    "time": (frozenset({"-f", "--format", "-o", "--output"}), 0),
+    "timeout": (frozenset({"-s", "--signal", "-k", "--kill-after"}), 1),
+}  # fmt: skip
 RESERVED_WORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"})
 SHELLS = frozenset({"bash", "sh", "zsh"})
 # A heredoc operator: << or <<-, then the delimiter, bare or quoted. <<< is a here-string, not a heredoc.
@@ -177,18 +192,27 @@ def split_segments(command: str) -> list[list[str]]:
 
 
 def strip_wrappers(words: list[str]) -> list[str]:
-    """Drop leading VAR=value assignments and wrappers such as env or sudo, with their flags."""
+    """Drop leading VAR=value assignments and wrappers such as timeout or env, with their flags and operands."""
     while words:
+        name = os.path.basename(words[0])
         if ASSIGNMENT.match(words[0]) or words[0] in RESERVED_WORDS:
             words = words[1:]
-        elif os.path.basename(words[0]) == "command" and any(
-            word.startswith("-") and ("v" in word or "V" in word) for word in words[1:2]
-        ):
+        elif name == "command" and any(word.startswith("-") and ("v" in word or "V" in word) for word in words[1:2]):
             return []  # command -v NAME looks NAME up and runs nothing.
-        elif os.path.basename(words[0]) in WRAPPERS:
+        elif name in WRAPPERS:
+            value_flags, operands = WRAPPERS[name]
             words = words[1:]
             while words and words[0].startswith("-"):
-                words = words[1:]
+                flag, words = words[0], words[1:]
+                if flag == "--":
+                    break
+                if flag in value_flags and words:
+                    value, words = words[0], words[1:]
+                    if flag in ("-S", "--split-string"):
+                        words = shlex.split(value) + words
+                elif flag.startswith(("-S", "--split-string=")) and name == "env":
+                    words = shlex.split(flag.split("=", 1)[1] if "=" in flag else flag[2:]) + words
+            words = words[operands:]
         else:
             break
     return words

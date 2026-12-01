@@ -11,7 +11,7 @@ Take one goal to merged PRs through `/neo` workers. You are the router. You neve
 
 Send Marcus one message:
 
-- **Goal.** Restate the goal. Give each requirement a pass/fail check, and name the coverage boundary of each check: what its proof covers and what it does not. State what is out of scope. The router in the spike read the goal literally and dropped a case the team needed, so ask about each case that the goal text does not name. When a ticket has no Done when list in the item format of the [vocabulary](https://raw.githubusercontent.com/sucramual/mp/main/skills/neo-vocabulary.md), include a rewrite in that format for Marcus's OK, as [intake](references/intake.md#ticket) says. When the goal spans several tickets, put each item in the ticket whose outcome it proves.
+- **Goal.** Restate the goal. Give each requirement a pass/fail check, and name the coverage boundary of each check: what its proof covers and what it does not. State what is out of scope. The router in the spike read the goal literally and dropped a case the team needed, so ask about each case that the goal text does not name. When a ticket has no Done when list in the item format of the [vocabulary](https://raw.githubusercontent.com/sucramual/mp/main/skills/neo-vocabulary.md), include a rewrite in that format for Marcus's OK, as [intake](references/intake.md#ticket) says. When the goal spans several tickets, put each item in the ticket whose outcome it proves. When a proof needs a live event or data from a future window, name its earliest date and what starts the event. Check both in the trace history. Offer Marcus a variant that can close sooner, because a proof that waits on a future event holds the ticket open for days.
 - **Split.** The PR plan from [Split](#split), with each PR's dependencies and its worker.
 - **Triage.** Name the triage method that the [Review gate](#review-gate) will use: LLM, or TypeSafe when Marcus passed `--triage typesafe` and `TYPESAFE_API_KEY` is set. Name it again only if it changes during the run.
 - **Decisions.** The first decision batch from [Decision queue](#decision-queue).
@@ -84,7 +84,7 @@ The gate does not replace the review bots after the PR opens. `review-pr` still 
 
 ## Decision queue
 
-- Batch decisions. Send a batch only when a worker is blocked on one, or at the close. Give each decision and each park a deadline and a default action inside your authority, such as "hold #123 and ask again at 18:00Z", and write both in the plan file. At the deadline, take the default action and tell Marcus.
+- Batch decisions. Send a batch only when a worker is blocked on one, or at the close. Give each decision and each park a deadline and a default action inside your authority, such as "hold #123 and ask again at 18:00Z", and write both in the plan file. At the deadline, take the default action and tell Marcus. When a park waits on Marcus, also send him one Slack direct message that names the ask and links the session, when the session has a Slack connector. A router on a laptop that sleeps cannot remind him.
 - Give each decision a default and its evidence. Settle it yourself when the code or a written rule answers it, except a choice of identity, credential, namespace or network path: that is a security decision for Marcus, with the admission level of the target namespace read live.
 - Bring Marcus only the decisions that change agreed behaviour, security, scope, or a public contract. The spike router raised 7 decisions for one goal, which is too many.
 - Write each answer into the PR briefs it affects.

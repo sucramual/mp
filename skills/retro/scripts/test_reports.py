@@ -270,6 +270,129 @@ class PatternTests(unittest.TestCase):
             self.assertIn("no retro reports", out)
 
 
+def transcript(
+    root: Path, project: str, session: str, first_user: str, *, start: str = "2026-11-10", name=None
+) -> Path:
+    """Write a minimal Claude Code transcript: a tool-result user line, one user turn, and a later assistant line."""
+    folder = root / project
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = [
+        {
+            "type": "user",
+            "timestamp": f"{start}T10:00:00.000Z",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "<command-name>/neo</command-name>"}
+                ],
+            },
+        },
+        {"type": "user", "timestamp": f"{start}T10:00:01.000Z", "message": {"role": "user", "content": first_user}},
+        {"type": "assistant", "timestamp": f"{start}T11:30:00.000Z", "message": {"role": "assistant", "content": []}},
+    ]
+    path = folder / f"{name or session}.jsonl"
+    path.write_text("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines), encoding="utf-8")
+    return path
+
+
+NEO_TURN = (
+    "<command-message>neo</command-message>\n<command-name>/neo</command-name>\n<command-args>TICKET-1</command-args>"
+)
+PLAIN_TURN = "How do I rename a git branch?"
+
+
+class UnreviewedTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.store = self.root / "store"
+        self.store.mkdir()
+        self.projects = self.root / "projects"
+        self.runs = self.root / "agent-runs"
+        env = patch.dict(os.environ, {"AGENT_RUNS_DIR": str(self.runs)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def unreviewed(self, *extra: str) -> dict:
+        code, out, err = run(
+            ["--dir", str(self.store), "unreviewed", "--projects-dir", str(self.projects), "--json", *extra]
+        )
+        self.assertEqual((code, err), (0, ""))
+        return json.loads(out)
+
+    def test_reviewed_session_is_excluded_and_unreviewed_run_is_listed(self):
+        (self.store / "2026-11-11-demo.md").write_text(report(created="2026-11-11"), encoding="utf-8")
+        transcript(self.projects, "-proj", "aaaa1111-0000-0000-0000-000000000000", NEO_TURN)
+        transcript(self.projects, "-proj", "bbbb2222-0000-0000-0000-000000000000", NEO_TURN)
+
+        result = self.unreviewed()
+
+        self.assertEqual([s["session"][:8] for s in result["sessions"]], ["bbbb2222"])
+        self.assertEqual(result["last_retro"], "2026-11-11")
+
+    def test_listing_gives_times_project_and_newest_first(self):
+        transcript(self.projects, "-old", "cccc3333", NEO_TURN, start="2026-11-09")
+        transcript(self.projects, "-new", "dddd4444", NEO_TURN, start="2026-11-12")
+
+        sessions = self.unreviewed()["sessions"]
+
+        self.assertEqual([s["session"] for s in sessions], ["dddd4444", "cccc3333"])
+        self.assertEqual(sessions[0]["project"], "-new")
+        self.assertEqual(sessions[0]["first"], "2026-11-12T10:00:00.000Z")
+        self.assertEqual(sessions[0]["last"], "2026-11-12T11:30:00.000Z")
+
+    def test_non_run_session_is_not_listed(self):
+        # A tool result that shows the neo tag, and a plain chat, are not runs.
+        transcript(self.projects, "-proj", "eeee5555", PLAIN_TURN)
+
+        self.assertEqual(self.unreviewed()["sessions"], [])
+
+    def test_skill_base_directory_and_pr_brief_prompts_count_as_runs(self):
+        transcript(self.projects, "-p", "ffff6666", "Base directory for this skill: /x/skills/matrix\n\n# matrix")
+        transcript(self.projects, "-p", "ffff7777", "Base directory for this skill: /x/skills/neo\n\n# neo")
+        transcript(self.projects, "-p", "ffff8888", "Run /neo with the PR brief at /tmp/brief.md")
+        transcript(self.projects, "-p", "ffff9999", "Base directory for this skill: /x/skills/retro\n\n# retro")
+
+        found = {s["session"] for s in self.unreviewed()["sessions"]}
+
+        self.assertEqual(found, {"ffff6666", "ffff7777", "ffff8888"})
+
+    def test_session_copied_into_two_project_folders_is_listed_once(self):
+        transcript(self.projects, "-one", "aaaa0000", NEO_TURN)
+        transcript(self.projects, "-two", "aaaa0000", NEO_TURN)
+
+        self.assertEqual(len(self.unreviewed()["sessions"]), 1)
+
+    def test_remote_transcripts_are_read_and_subagent_files_are_not(self):
+        remote = self.runs / "remotes" / "box" / "claude-projects"
+        transcript(remote, "-rp", "abab1212", NEO_TURN)
+        transcript(self.projects / "-proj" / "parent-session" / "subagents", "x", "agent-1", NEO_TURN)
+
+        sessions = self.unreviewed()["sessions"]
+
+        self.assertEqual([(s["session"], s["machine"]) for s in sessions], [("abab1212", "box")])
+
+    def test_since_defaults_to_the_day_before_the_newest_report(self):
+        (self.store / "2026-11-11-demo.md").write_text(report(created="2026-11-11"), encoding="utf-8")
+        transcript(self.projects, "-p", "11110000", NEO_TURN, start="2026-11-09")
+        transcript(self.projects, "-p", "22220000", NEO_TURN, start="2026-11-10")
+
+        self.assertEqual([s["session"] for s in self.unreviewed()["sessions"]], ["22220000"])
+        everything = self.unreviewed("--since", "2026-01-01")["sessions"]
+        self.assertEqual(len(everything), 2)
+
+    def test_text_output_names_the_last_retro(self):
+        (self.store / "2026-11-11-demo.md").write_text(report(created="2026-11-11"), encoding="utf-8")
+        transcript(self.projects, "-p", "33330000", NEO_TURN, start="2026-11-12")
+
+        code, out, _ = run(["--dir", str(self.store), "unreviewed", "--projects-dir", str(self.projects)])
+
+        self.assertEqual(code, 0)
+        self.assertIn("last retro: 2026-11-11", out)
+        self.assertIn("33330000", out)
+
+
 class StoreDirTests(unittest.TestCase):
     def test_default_store_is_dot_retro_in_the_repository_root(self):
         with patch.dict(os.environ, {}, clear=False):

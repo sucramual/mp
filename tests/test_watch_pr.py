@@ -69,6 +69,7 @@ def pr(
     review: str | None = "REVIEW_REQUIRED",
     head: str = SHA,
     checks: Sequence[Mapping[str, object]] = (check("backend", None),),
+    protected: Sequence[str] = (),
 ) -> dict[str, object]:
     """The GraphQL answer for the PR: its state, mergeability, review decision, head, and checks."""
     rollup = {"contexts": {"nodes": list(checks)}}
@@ -79,6 +80,7 @@ def pr(
         "reviewDecision": review,
         "headRefOid": head,
         "commits": {"nodes": [node]},
+        "baseRef": {"branchProtectionRule": {"requiredStatusCheckContexts": list(protected)}},
     }
     return {"data": {"repository": {"pullRequest": pull}}}
 
@@ -94,6 +96,9 @@ BASE: dict[str, object] = {
     "repos_o_r_pulls_7_reviews": [],
     "repos_o_r_issues_7_reactions": [],
 }
+
+
+BASE_COMMENTS = BASE["repos_o_r_issues_7_comments"]
 
 
 def _run(
@@ -364,3 +369,43 @@ def test_options_after_the_pr_arguments_work(tmp_path: Path) -> None:
     result, polls = _run(tmp_path, {}, change_at=999, timeout=1, options_last=True)
     assert _events(result) == ["event: timeout"]
     assert polls >= 2, "the run should have read the PR more than once before it timed out"
+
+
+def test_a_required_check_with_no_run_yet_is_not_a_pass(tmp_path: Path) -> None:
+    # Bug (agent run): the rollup lists only runs that exist. Two of four required checks had passed and two
+    # had not started, so the watcher fired "checks-passed" and then waited hours with nothing awake.
+    required = ["backend", "e2e"]
+    base = {"graphql": pr(checks=[check("backend", "SUCCESS")], protected=required)}
+    started = pr(checks=[check("backend", "SUCCESS"), check("e2e", None)], protected=required)
+    result, polls = _run(tmp_path, {"graphql": started}, change_at=2, base=base, timeout=1)
+    assert _events(result) == ["event: timeout"]
+    assert polls >= 2, "the wait should have seen the new run before it timed out"
+
+    done = pr(checks=[check("backend", "SUCCESS"), check("e2e", "SUCCESS")], protected=required)
+    result, _ = _run(tmp_path / "second", {"graphql": done}, change_at=3, base=base)
+    assert _events(result) == ["event: checks-passed"]
+
+
+def test_bot_status_comments_do_not_end_the_wait_but_findings_do(tmp_path: Path) -> None:
+    # Bug (agent run): backlink, progress, and rate-limit comments from bots woke the worker
+    # with nothing to do. The rule must stay narrow: a comment that holds findings still wakes it.
+    def comment(cid: int, login: str, body: str) -> dict[str, object]:
+        return {"id": cid, "updated_at": "2026-11-02T10:09:00Z", "user": {"login": login}, "body": body}
+
+    status = [
+        comment(11, "linear[bot]", "[PROJ-1](https://linear.app/x) issue backlink"),
+        comment(12, "coderabbitai[bot]", "<!-- This is an auto-generated comment: review in progress -->\nReviewing"),
+        comment(13, "coderabbitai[bot]", "Rate limit exceeded. Please wait 5 minutes."),
+    ]
+    result, polls = _run(tmp_path, {"repos_o_r_issues_7_comments": [*BASE_COMMENTS, *status]}, 2, timeout=1)
+    assert _events(result) == ["event: timeout"]
+    assert polls >= 2, "the wait should have seen the bot comments before it timed out"
+
+    # The Codex summary still wakes the watcher: its edit to "done" is the review-finished signal.
+    finding = comment(16, "chatgpt-codex-connector[bot]", "<!-- codex-pull-request-review-summary -->\nDone.")
+    result, _ = _run(tmp_path / "second", {"repos_o_r_issues_7_comments": [*BASE_COMMENTS, finding]}, 2)
+    assert _events(result) == ["event: comment"]
+
+    inline = [comment(17, "coderabbitai[bot]", "Rate limit handling is wrong here.")]
+    result, _ = _run(tmp_path / "third", {"repos_o_r_pulls_7_comments": inline}, 2)
+    assert _events(result) == ["event: comment"]

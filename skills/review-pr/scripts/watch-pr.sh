@@ -16,9 +16,12 @@
 # A mergeable UNKNOWN read, which GitHub gives while it recomputes after the base moves, counts as no
 # change: the watcher keeps the last known mergeable and ready values until GitHub decides.
 #
-# It ignores comments from the bots in IGNORED_AUTHORS, whose status comments never need action, the
-# agent's own comments, reviews, and reactions (the `gh` login), and the "eyes" reaction that a reviewer
-# adds when it starts. Edits count, because the Codex reviewer reports "done" by editing its summary comment.
+# A required context that has no run yet counts as pending, so checks-passed waits for every context that
+# branch protection requires, not only for the runs that exist so far.
+#
+# It ignores comments from the bots in IGNORED_AUTHORS, whose status comments never need action, CodeRabbit
+# status issue comments (progress, rate limit, walkthrough; its findings arrive as reviews or inline comments,
+# which still wake it), the agent's own comments, reviews, and reactions (the `gh` login), and the "eyes" reaction that a reviewer adds when it starts. Edits count, because the Codex reviewer reports "done" by editing its summary comment.
 #
 # It records the last PR state that it read in WATCH_PR_STATE_DIR. The next run compares with that record,
 # so a check, approval, comment, or review that arrived between two runs ends the next run at once, and a
@@ -57,7 +60,10 @@ repo=${positional[0]}
 pr=${positional[1]}
 
 # REST logins keep the [bot] suffix. github-actions[bot] posts the bundle-size report and review triggers.
-IGNORED_AUTHORS='"nx-cloud[bot]", "github-actions[bot]"'
+IGNORED_AUTHORS='"nx-cloud[bot]", "github-actions[bot]", "linear[bot]"'
+# Review bots whose status issue comments never need action. The body decides, so a finding still wakes.
+# The Codex summary comment is not filtered: its edit to "done" is how the watcher sees the review finish.
+STATUS_COMMENT='(.user.login == "coderabbitai[bot]" and ((.body // "") | test("auto-generated comment|rate limit"; "i")))'
 
 state_dir=${WATCH_PR_STATE_DIR:-${TMPDIR:-/tmp}/watch-pr}
 state_file="$state_dir/$(printf '%s' "$repo" | tr '/' '_')_$pr"
@@ -66,6 +72,7 @@ QUERY='query($owner: String!, $name: String!, $pr: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $pr) {
       state mergeable reviewDecision headRefOid
+      baseRef { branchProtectionRule { requiredStatusCheckContexts } }
       commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
         __typename
         ... on CheckRun { name status conclusion isRequired(pullRequestNumber: $pr) }
@@ -83,7 +90,11 @@ CONDITIONS_JQ='.data.repository.pullRequest as $p
                    (if .status != "COMPLETED" then "pending"
                     elif (.conclusion | IN("SUCCESS", "NEUTRAL", "SKIPPED")) then "pass" else "fail" end)
                  elif .state == "SUCCESS" then "pass"
-                 elif (.state | IN("PENDING", "EXPECTED")) then "pending" else "fail" end) } ] as $checks
+                 elif (.state | IN("PENDING", "EXPECTED")) then "pending" else "fail" end) } ] as $seen
+| [ $p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? | (.name // .context) ] as $names
+| [ ($p.baseRef.branchProtectionRule.requiredStatusCheckContexts // [])[] | select(. as $n | $names | index($n) | not)
+    | { name: ., bucket: "pending" } ] as $missing
+| ($seen + $missing) as $checks
 | "state \($p.state)",
   "mergeable \($p.mergeable)",
   "review \($p.reviewDecision // "NONE")",
@@ -101,7 +112,7 @@ conditions() {
 activity() {
   local people="select(.user.login | IN($IGNORED_AUTHORS, \"$me\") | not)"
   gh api --paginate "repos/$repo/issues/$pr/comments?per_page=100" \
-    --jq ".[] | $people | \"comment \(.id) \(.updated_at)\"" &&
+    --jq ".[] | $people | select($STATUS_COMMENT | not) | \"comment \(.id) \(.updated_at)\"" &&
     gh api --paginate "repos/$repo/pulls/$pr/comments?per_page=100" \
       --jq ".[] | $people | \"comment \(.id) \(.updated_at)\"" &&
     gh api --paginate "repos/$repo/pulls/$pr/reviews?per_page=100" --jq ".[] | $people | \"review \(.id) \(.state)\"" &&

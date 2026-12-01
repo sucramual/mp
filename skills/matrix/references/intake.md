@@ -7,6 +7,7 @@ The `matrix` router reads this file at intake, before it starts any worker. The 
 A login that expires during the run stops the run while Marcus is away. In one run, the intake check showed an expired gcloud login, the run went on, and the after-apply checks stopped on it 17 hours later.
 
 - At intake, before you start any worker or research subagent, run `auth-helper check --require <logins> --horizon <whole plan> --json`. Stop on each login that is not `ok`, including `expiring`. Do not start a worker until it is `ok`. The exception is `okta` on the laptop: `auth-helper` always reports it as `manual`. Confirm that Okta session in Chrome, and accept `manual` for it once you have.
+- List each system that a proof reads, including connectors such as an error tracker or a BI tool, and the browser for a signed-in page. Make one real read on each. For a browser proof, check `list_connected_browsers` and open the signed-in page once. A sign-in found only at the proof step waits on Marcus.
 - Write each login's `expires_at` in the plan file, and in each PR brief whose checks need that login. In one run, a login expired overnight while the run waited on Marcus, and the next live check failed on it.
 - For each login that is not `ok`, run its `fix` command (usually `auth-helper refresh <provider>`) in a Terminal tab with `run_in_terminal`, so Marcus completes the browser step there. Then run `auth-helper check` again. Never call a fix done until the check says `ok`, or `manual` for `okta` after the Chrome confirmation.
 - On each heartbeat, and before each step that needs a login, run `auth-helper check --require <logins> --horizon 1h`. When a login is not `ok`, open its fix in a Terminal tab and ask Marcus to renew it, together with any open decision.
@@ -20,7 +21,7 @@ Auto mode denies mutating commands that an acceptance step needs. Marcus then ha
 - List each mutating command that the acceptance steps need, such as `kubectl create job --from=cronjob/<name>` in one namespace, a one-off read-only pod, a sandbox apply, a push to a throwaway branch, a ChatOps comment, or resolving review threads on the run's own PRs.
 - When the mutating acceptance steps need five or fewer prompts, do not ask for allow rules for them. Propose that Marcus approves them by hand in the worker's session, and list them. In one run, allow rules for one throwaway PR grew into three dotfiles PRs that were all closed, and Marcus then approved four prompts in seconds.
 - For every other listed command, ask Marcus once, in the intake message, to grant a scoped allow rule. Scope each rule to the command, the namespace or repository, and the run. Never put employer names, tickets, or repositories in a rule or PR of the public dotfiles repository.
-- Marcus adds the granted rules himself, before the workers start. Name each rule in the PR briefs that use it.
+- Pass the granted rules to each worker that needs them when you start it: write them to `<plan file folder>/grants-<chain ID>.json` as `{"permissions": {"allow": [...]}}`, and add `--settings <that file>` to the worker's `claude` command. The rules then last only for that session, and nobody edits a settings file. Name each rule in the PR briefs that use it. Rules that Marcus adds by hand cost him several turns and can land broken in a tracked settings file.
 
 ## Ticket
 

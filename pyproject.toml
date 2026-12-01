@@ -30,6 +30,12 @@ extend-include = ["tools/dotfiles-pr/bin/dotfiles-pr", "tools/auth-helper/bin/au
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 
+[tool.ruff.lint.per-file-ignores]
+# agent-trace and auth-helper run under whatever `python3` is on PATH, which can be the macOS system Python 3.9.
+# So they avoid `datetime.UTC` (3.11) and `zip(strict=)` (3.10). tests/test_agent_trace_python39.py enforces this.
+"tools/agent-trace/**" = ["UP017", "B905"]
+"tools/auth-helper/**" = ["UP017", "B905"]
+
 [tool.ty.environment]
 # Check against the oldest interpreter the scripts support: Python 3.11, the floor that install.sh enforces.
 python-version = "3.11"

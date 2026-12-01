@@ -20,7 +20,7 @@ import json
 import os
 import re
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -52,7 +52,7 @@ def ensure_dir(path: Path) -> None:
 
 
 def day_file(spans_dir: Path, when_ns: int) -> Path:
-    day = datetime.fromtimestamp(when_ns / 1e9, tz=UTC).strftime("%Y-%m-%d")
+    day = datetime.fromtimestamp(when_ns / 1e9, tz=timezone.utc).strftime("%Y-%m-%d")
     return spans_dir / f"{day}.jsonl"
 
 

@@ -143,7 +143,10 @@ def main() -> None:
     import json
 
     raw = sys.stdin.read()
-    payload = json.loads(raw) if raw.strip() else None
+    try:
+        payload = json.loads(raw) if raw.strip() else None
+    except ValueError:
+        return
     if not isinstance(payload, dict):
         return
     attrs = build_attrs(payload)

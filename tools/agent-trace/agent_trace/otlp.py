@@ -88,7 +88,7 @@ def encode_value(value: Any) -> dict[str, Any]:
         return {"intValue": str(value)}
     if isinstance(value, float):
         return {"doubleValue": value}
-    if isinstance(value, list | tuple):
+    if isinstance(value, (list, tuple)):
         return {"arrayValue": {"values": [encode_value(item) for item in value]}}
     if isinstance(value, dict):
         return {"kvlistValue": {"values": encode_attrs(value)}}

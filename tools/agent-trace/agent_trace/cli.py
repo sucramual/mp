@@ -1,7 +1,7 @@
 """Command-line parsing for agent-trace.
 
 Each subcommand module is imported only when it runs, so `agent-trace hook` starts fast. The hook path skips
-argparse entirely and never raises.
+argparse entirely. A failure prints to stderr and exits 1, which does not block the tool call.
 """
 
 from __future__ import annotations
@@ -73,20 +73,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def hook_failure(command: str, error: Exception) -> int:
+    """Report that a hook command failed. Exit 1 is non-blocking for a Claude Code hook (exit 2 blocks)."""
+    detail = f"{type(error).__name__}: {error}"
+    print(f"agent-trace {command}: failed ({detail}). Python is {sys.version.split()[0]}.", file=sys.stderr)
+    return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["hook"]:
         try:
             from agent_trace import hook
-
+        except Exception as error:  # noqa: BLE001 (a start-up failure must not look like success)
+            return hook_failure("hook", error)
+        try:
             hook.main()
-        except BaseException:  # noqa: BLE001 (the hook must never fail the agent's tool call)
-            pass
+        except Exception as error:  # noqa: BLE001 (a bug must reach stderr, but never block the tool call)
+            return hook_failure("hook", error)
         return 0
     if argv[:1] == ["gate"]:
         try:
             from agent_trace import gate
-
+        except Exception as error:  # noqa: BLE001
+            return hook_failure("gate", error)
+        try:
             return gate.main()
         except BaseException:  # noqa: BLE001 (the gate fails open, so a bug never blocks a PR)
             return 0

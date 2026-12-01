@@ -4,7 +4,7 @@
 
 `rogue-auth`, the old name, is an alias: `bin/rogue-auth` is a link to `bin/auth-helper`, so old commands and docs keep working.
 
-`bin/auth-helper` is one Python script that needs only the standard library. The team's settings come from the [team config](#configuration), a JSON file: the Spacelift profile and endpoint, the Okta URL, and the probe sets. The private work overlay installs it. See [History](#history).
+`bin/auth-helper` is one Python script that needs only the standard library and runs on Python 3.9 or newer (the macOS system `python3`). The team's settings come from the [team config](#configuration), a JSON file: the Spacelift profile and endpoint, the Okta URL, and the probe sets. The private work overlay installs it. See [History](#history).
 
 The login commands and the access probes are adapted from the team's infra login helpers.
 

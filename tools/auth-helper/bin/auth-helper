@@ -55,7 +55,7 @@ from collections import defaultdict
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 PROG = "auth-helper"
@@ -434,24 +434,27 @@ def failed(name: str, outcome: Outcome, account: str | None = None) -> Login:
 def parse_time(value: object) -> datetime | None:
     """Parse an RFC3339 time into UTC. Any other text gives None.
 
-    fromisoformat reads the "Z" suffix and any fraction length (it cuts a fraction past 6 digits). It also
-    reads forms that RFC3339 does not allow, such as a time with no offset, which it takes as local time.
-    The pattern keeps those out.
+    The pattern keeps out forms that RFC3339 does not allow, such as a time with no offset, which fromisoformat
+    takes as local time. It accepts "Z" and any fraction length, and cuts a fraction past 6 digits.
     """
     if not isinstance(value, str):
         return None
     text = value.strip()
-    pattern = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})"
-    if not re.fullmatch(pattern, text):
+    pattern = r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})"
+    found = re.fullmatch(pattern, text)
+    if not found:
         return None
+    # Python 3.9 fromisoformat reads neither "Z" nor a fraction that is not 3 or 6 digits, so normalize both.
+    base, fraction, zone = found.groups()
+    fraction = f".{fraction[:6].ljust(6, '0')}" if fraction else ""
     try:
-        return datetime.fromisoformat(text).astimezone(UTC)
+        return datetime.fromisoformat(base + fraction + ("+00:00" if zone == "Z" else zone)).astimezone(timezone.utc)
     except ValueError:
         return None
 
 
 def rfc3339(moment: datetime) -> str:
-    return moment.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return moment.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def parse_duration(text: str) -> timedelta:
@@ -536,7 +539,7 @@ def spacelift_token_expiry(profile: str) -> datetime | None:
         exp = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["exp"]
         if isinstance(exp, bool) or not isinstance(exp, (int, float)):
             return None
-        return datetime.fromtimestamp(exp, UTC)
+        return datetime.fromtimestamp(exp, timezone.utc)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return None
 
@@ -751,7 +754,7 @@ class History:
         The file stays locked while it is read again and written, so two runs cannot both append the same
         record. A new file is readable by the user only.
         """
-        at = at.astimezone(UTC).replace(microsecond=0)
+        at = at.astimezone(timezone.utc).replace(microsecond=0)
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
@@ -848,12 +851,12 @@ class Rule:
 
     def check(self, name: str) -> Login:
         """Check one provider with the rule."""
-        return self.assess(CHECKS[name](), datetime.now(UTC))
+        return self.assess(CHECKS[name](), datetime.now(timezone.utc))
 
     def check_renewed(self, name: str, code: int | None) -> Login:
         """Check a provider after its login command ran. A login command that exited 0 and works is a refresh."""
         login = CHECKS[name]()
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         if code == 0 and login.status == "ok":
             self.history.record_refreshed(name, now)
         return self.assess(login, now)
@@ -979,7 +982,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     logins, probe_results = run_checks(PROVIDERS, probes)
     probe_results = unconfigured + probe_results
     # Take the time after the checks: a slow check must not let an expired login pass.
-    now = datetime.now(UTC)
+    now = datetime.now(timezone.utc)
     rule = Rule(History(history_path()), horizon, args.horizon)
     logins = [rule.assess(login, now) for login in logins]
     ok = all(login.status == "ok" for login in logins if login.name in required) and all(
@@ -1099,7 +1102,7 @@ def cmd_refresh(args: argparse.Namespace) -> int:
 
 def cmd_record(args: argparse.Namespace) -> int:
     history = History(history_path())
-    now = datetime.now(UTC)
+    now = datetime.now(timezone.utc)
     if args.result == "expired":
         event = "expired_seen"
         appended = history.record_expired(args.provider, now)

@@ -32,7 +32,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -72,11 +72,11 @@ def fmt_duration(ns: int) -> str:
 
 
 def utc(ns: int) -> str:
-    return datetime.fromtimestamp(ns / 1e9, UTC).strftime("%H:%MZ")
+    return datetime.fromtimestamp(ns / 1e9, timezone.utc).strftime("%H:%MZ")
 
 
 def stamp(ns: int) -> str:
-    return datetime.fromtimestamp(ns / 1e9, UTC).strftime("%m-%d %H:%MZ")
+    return datetime.fromtimestamp(ns / 1e9, timezone.utc).strftime("%m-%d %H:%MZ")
 
 
 def window(start: int, end: int) -> str:
@@ -88,12 +88,14 @@ def iso_ns(value: Any) -> int | None:
     if not isinstance(value, str):
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # Python 3.9 fromisoformat needs a fraction of exactly 3 or 6 digits, so pad or cut it to 6.
+        text = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), value.replace("Z", "+00:00"), count=1)
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    delta = parsed - datetime(1970, 1, 1, tzinfo=UTC)
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    delta = parsed - datetime(1970, 1, 1, tzinfo=timezone.utc)
     return (delta.days * 86_400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1_000
 
 
@@ -474,11 +476,7 @@ class Layout:
 
 def build_layout(t0: int, t1: int, activity: list[Interval], width: int) -> Layout:
     merged = union(activity)
-    gaps = [
-        (a_end, b_start)
-        for (_, a_end), (b_start, _) in zip(merged, merged[1:], strict=False)
-        if b_start - a_end > IDLE_COLLAPSE
-    ]
+    gaps = [(a_end, b_start) for (_, a_end), (b_start, _) in zip(merged, merged[1:]) if b_start - a_end > IDLE_COLLAPSE]
     bounds = [t0, *[edge for gap in gaps for edge in gap], t1]
     segments = [(bounds[i], bounds[i + 1]) for i in range(0, len(bounds), 2)]
     available = max(len(segments), width - len(gaps))
@@ -678,7 +676,7 @@ def transcript_anomalies(sid: str, waits: list[Interval], fallback_time: int) ->
         return [Anomaly(f"{prefix}-unread", "transcript", fallback_time, fallback_time, sid, reason or "no events")]
 
     def hms(ns: int) -> str:
-        return datetime.fromtimestamp(ns / 1_000_000_000, UTC).strftime("%H%M%S")
+        return datetime.fromtimestamp(ns / 1_000_000_000, timezone.utc).strftime("%H%M%S")
 
     def program(label: str) -> str:
         """The tool and the program only, as tool_label gives for native spans: never more command text."""
@@ -1125,7 +1123,7 @@ def run(args: argparse.Namespace) -> int:
         + [(span.start, span.span_id, span.session) for span in wait_spans]
     )
     merged = union(activity)
-    for (_, gap_start), (gap_end, _) in zip(merged, merged[1:], strict=False):
+    for (_, gap_start), (gap_end, _) in zip(merged, merged[1:]):
         if gap_end - gap_start <= GAP_ANOMALY:
             continue
         after = next(((s, ref, sid) for s, ref, sid in activity_starts if s >= gap_end), None)

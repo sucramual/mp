@@ -24,7 +24,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from typing import IO
 
@@ -42,7 +42,7 @@ def trim(text: str) -> str:
 
 
 def rfc3339(moment: datetime) -> str:
-    return moment.astimezone(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return moment.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def mint_token() -> tuple[str, str]:
@@ -137,7 +137,7 @@ def main(argv: list[str]) -> int:
     if len(argv) != 1 or not argv[0]:
         print("usage: monitoring-probe PROJECT", file=sys.stderr)
         return 2
-    detail = read_monitoring(argv[0], datetime.now(UTC))
+    detail = read_monitoring(argv[0], datetime.now(timezone.utc))
     if detail is None:
         return 0
     print(detail, file=sys.stderr)

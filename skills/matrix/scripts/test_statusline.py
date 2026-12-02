@@ -88,3 +88,62 @@ def test_broken_status_file_never_breaks_the_status_line(tmp_path: Path) -> None
     result = run(tmp_path)
     assert result.returncode == 0
     assert result.stdout == ""
+
+
+def write_chain(tmp_path: Path, chain: object, chain_id: str = "CH-1", session_id: str = "s-1") -> None:
+    folder = tmp_path / "matrix" / session_id
+    folder.mkdir(parents=True, exist_ok=True)
+    text = chain if isinstance(chain, str) else json.dumps(chain)
+    (folder / f"{chain_id}.json").write_text(text)
+
+
+def ago(minutes: int) -> str:
+    return (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=minutes)).isoformat()
+
+
+def test_chain_file_overrides_router_entry_and_adds_chain_only_entries(tmp_path: Path) -> None:
+    # Bug caught: the line shows the router's old state for up to one heartbeat after a worker changed it.
+    write_status(tmp_path, [{"id": "CH-1", "state": "running", "pr": 412}, {"id": "CH-2", "state": "blocked"}])
+    write_chain(tmp_path, {"id": "CH-1", "state": "merging", "pr": 412, "updated": ago(1)})
+    write_chain(tmp_path, {"id": "CH-3", "state": "needs_you", "note": "manual test", "updated": ago(2)}, "CH-3")
+    line = plain(run(tmp_path))
+    assert "CH-1 ● #412 merging" in line
+    assert "CH-1 ◐" not in line
+    assert "CH-2 ○ blocked" in line
+    assert "CH-3 ⏸ manual test" in line
+    assert line.startswith("matrix ABC-123 1 need you")
+    assert re.search(r"updated 1[12]m ago$", line)
+
+
+def test_each_chain_shows_its_own_age(tmp_path: Path) -> None:
+    # Bug caught: a worker that stopped writing looks as fresh as the router's last wake.
+    write_status(tmp_path, [{"id": "CH-1", "state": "running"}, {"id": "CH-2", "state": "running"}], minutes_ago=50)
+    write_chain(tmp_path, {"id": "CH-1", "state": "running", "updated": ago(3)})
+    write_chain(tmp_path, {"id": "CH-2", "state": "running", "updated": ago(180)}, "CH-2")
+    line = plain(run(tmp_path))
+    assert re.search(r"CH-1 ◐ running · [34]m", line)
+    assert "CH-2 ◐ running · 3h" in line
+    assert re.search(r"updated 5[01]m ago$", line)
+
+
+def test_router_only_chain_shows_the_router_age(tmp_path: Path) -> None:
+    write_status(tmp_path, [{"id": "CH-1", "state": "merging", "pr": 412}])
+    line = plain(run(tmp_path))
+    assert re.search(r"CH-1 ● #412 merging · 1[12]m", line)
+
+
+def test_malformed_chain_files_are_skipped(tmp_path: Path) -> None:
+    # Bug caught: one half-written or wrong chain file hides the whole status line.
+    write_status(tmp_path, [{"id": "CH-1", "state": "running"}])
+    write_chain(tmp_path, "{not json", "CH-1")
+    write_chain(tmp_path, {"id": "CH-2", "state": "running"}, "CH-2")
+    write_chain(tmp_path, {"id": "CH-3", "state": "sleeping", "updated": ago(1)}, "CH-3")
+    write_chain(tmp_path, ["CH-4"], "CH-4")
+    write_chain(tmp_path, {"id": "CH-5", "state": "merged", "pr": 9, "updated": ago(1)}, "CH-5")
+    result = run(tmp_path)
+    line = plain(result)
+    assert result.returncode == 0
+    assert "CH-1 ◐ running" in line
+    assert "CH-5 ✔ #9 merged" in line
+    for skipped in ("CH-2", "CH-3", "CH-4"):
+        assert skipped not in line

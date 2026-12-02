@@ -22,7 +22,8 @@ from typing import Any
 
 from agent_trace import otlp, store
 
-TICKET = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+$")
+# A ticket ID or a chain ID, with an optional run prefix: `ABC-123`, `CH-2`, `2026-12-02-docs-cap.CH-1`.
+TICKET = re.compile(r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*\.)?[A-Z][A-Z0-9]*-[0-9]+$")
 IDENT = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 # A native span id (`gap-` for an idle gap), or a transcript item: `tx-<session 8>-<kind>-<HHMMSS>[-N]`.
 REF = re.compile(r"^(?:(?:gap-)?[0-9a-f]{16}|tx-[A-Za-z0-9._-]{1,8}-(?:unread|[a-z]+-\d{6}(?:-\d+)?))$")

@@ -35,7 +35,7 @@ PR_CREATE = re.compile(
 )
 FIX = (
     'Run `agent-trace span start --id run --name "neo run" --kind phase --work <ID>` first. The work ID is '
-    "the ticket ID, or the chain ID from the PR brief (such as CH-2) when the chain has no ticket."
+    "the ticket ID, or the one that the PR brief names (such as 2026-12-02-docs-cap.CH-1) when the chain has no ticket."
 )
 REASON = (
     "agent-trace gate: this /neo session has no work ID bound for its trace, so it cannot open a PR yet. "

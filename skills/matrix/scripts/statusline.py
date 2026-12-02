@@ -32,6 +32,13 @@ def colour(code: str, text: str) -> str:
     return f"\033[{code}m{text}{RESET}"
 
 
+def link(url: object, text: str) -> str:
+    """Wrap the text in an OSC 8 terminal hyperlink. An unsafe URL gives the plain text."""
+    if not (isinstance(url, str) and url.startswith("https://") and url.isprintable() and " " not in url):
+        return text  # isprintable() is false for control characters and for whitespace other than a space
+    return f"\033]8;;{url}\033\\{text}\033]8;;\033\\"
+
+
 def age(updated: str, now: dt.datetime) -> str:
     minutes = max(0, int((now - dt.datetime.fromisoformat(updated)).total_seconds() // 60))
     return f"{minutes}m" if minutes < 120 else f"{minutes // 60}h"
@@ -39,7 +46,7 @@ def age(updated: str, now: dt.datetime) -> str:
 
 def chain_text(chain: dict, now: dt.datetime) -> str:
     icon, code, _ = STYLE[chain["state"]]
-    pr = f" #{chain['pr']}" if chain.get("pr") else ""
+    pr = f" {link(chain.get('url'), '#' + str(chain['pr']))}" if chain.get("pr") else ""
     note = chain.get("note") or chain["state"]
     return colour(code, f"{chain['id']} {icon}{pr} {note} · {age(chain['updated'], now)}")
 

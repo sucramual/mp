@@ -147,3 +147,39 @@ def test_malformed_chain_files_are_skipped(tmp_path: Path) -> None:
     assert "CH-5 ✔ #9 merged" in line
     for skipped in ("CH-2", "CH-3", "CH-4"):
         assert skipped not in line
+
+
+URL = "https://github.com/example/repo/pull/1"
+LINK = f"\x1b]8;;{URL}\x1b\\#412\x1b]8;;\x1b\\"
+
+
+def test_pr_number_links_to_the_pr_when_the_chain_has_a_url(tmp_path: Path) -> None:
+    # Bug caught: Marcus cannot open a chain's PR from the status line, from a router entry or a chain file.
+    write_status(
+        tmp_path, [{"id": "CH-1", "state": "running", "pr": 412, "url": URL}, {"id": "CH-2", "state": "blocked"}]
+    )
+    write_chain(tmp_path, {"id": "CH-2", "state": "merging", "pr": 412, "url": URL, "updated": ago(1)}, "CH-2")
+    result = run(tmp_path)
+    assert result.stdout.count(LINK) == 2
+    assert "CH-1 ◐ #412 running" in plain(result).replace(LINK, "#412")
+
+
+def test_pr_number_is_plain_text_without_a_url(tmp_path: Path) -> None:
+    # Bug caught: a chain with no url prints an empty or broken link.
+    write_status(tmp_path, [{"id": "CH-1", "state": "running", "pr": 412}])
+    result = run(tmp_path)
+    assert "CH-1 ◐ #412 running" in plain(result)
+    assert "\x1b]8" not in result.stdout
+
+
+def test_unsafe_url_prints_plain_text(tmp_path: Path) -> None:
+    # Bug caught: a url from a status file injects terminal escape codes or opens a non-https target.
+    unsafe = [URL + "\x1b]0;x\x07", URL + " x", "http://github.com/example/repo/pull/1", "file:///etc/hosts", 7]
+    for n, url in enumerate(unsafe, start=1):
+        write_chain(
+            tmp_path, {"id": f"CH-{n}", "state": "running", "pr": 412, "url": url, "updated": ago(1)}, f"CH-{n}"
+        )
+    write_status(tmp_path, [])
+    result = run(tmp_path)
+    assert plain(result).count(" ◐ #412 running") == len(unsafe)
+    assert "\x1b]" not in result.stdout

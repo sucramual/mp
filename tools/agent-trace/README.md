@@ -1,6 +1,6 @@
 # agent-trace
 
-`agent-trace` gives one timeline per work ID for an agent run. A work ID is a ticket ID, or a `/matrix` chain ID such as `CH-2`, with a run prefix when the chain has no ticket (`2026-12-02-docs-cap.CH-1`); the [neo suite vocabulary](../../skills/neo-vocabulary.md) defines it. It joins the native OpenTelemetry spans of Claude Code and Codex with the spans that the agent marks itself: phases, PRs, waits, and friction notes. `show` then lists errors, retries, waits, and idle gaps that no note explains yet.
+`agent-trace` gives one timeline per work ID for an agent run. A work ID is a ticket ID, or a `/matrix` chain ID with a run prefix, such as `2026-12-02-docs-cap.CH-1`, when the chain has no ticket or its items span several tickets; the [neo suite vocabulary](../../skills/neo-vocabulary.md) defines it. It joins the native OpenTelemetry spans of Claude Code and Codex with the spans that the agent marks itself: phases, PRs, waits, and friction notes. `show` then lists errors, retries, waits, and idle gaps that no note explains yet.
 
 It runs on Python 3.9 or newer (the macOS system `python3`) with only the standard library. `bin/agent-trace` is linked into `~/bin` by `dotfiles-pr sync`.
 

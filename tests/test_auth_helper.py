@@ -21,7 +21,7 @@ import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
@@ -406,7 +406,7 @@ def fakes(isolated_env: IsolatedEnv, fake_exe: Callable[..., Path]) -> Fakes:
 
 
 @contextmanager
-def serve_monitoring() -> Iterator[Monitoring]:
+def serve_monitoring() -> Generator[Monitoring]:
     server_state = Monitoring(url="")
 
     class Handler(BaseHTTPRequestHandler):

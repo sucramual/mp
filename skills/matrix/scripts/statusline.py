@@ -23,6 +23,7 @@ STYLE = {  # state: (icon, ANSI colour, shown in full when the line is folded)
     "merging": ("●", "32", True),
     "merged": ("✔", "32", False),
     "blocked": ("○", "2", False),
+    "closed": ("✔", "2", False),  # /matrix posted the close comment, which ends the worker's waits
 }
 FOLD_AFTER = 5  # with more chains than this, quiet chains become counts
 ORDER = list(STYLE)

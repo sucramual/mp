@@ -161,7 +161,7 @@ def test_xdg_state_home_picks_the_backup_dir(setup: Setup, isolated_env: Isolate
     setup.skill("zoom-out")
     setup.real(setup.agents, "zoom-out")
     state = isolated_env.root / "state"
-    result = setup.run(**({"XDG_STATE_HOME": str(state)} if xdg else {}))
+    result = setup.run(XDG_STATE_HOME=str(state)) if xdg else setup.run()
     assert result.returncode == 0, result.stderr
     root = state / "dotfiles" / "skill-backups" if xdg else setup.backups
     assert len(list((root / "agents").iterdir())) == 1

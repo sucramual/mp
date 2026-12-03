@@ -16,7 +16,7 @@ These terms have one meaning in the `neo`, `matrix`, `retro`, and `review-pr` sk
 | **PR check** | A check that one PR must pass before merge, such as a test or a reviewer finding. It lives in the PR brief and the PR body, never in the Done when list. |
 | **chain** | The PRs that one neo worker owns, in order. Often a `gh stack`, or small PRs in one area. `/matrix` gives each chain an ID such as `CH-2` in its plan file. |
 | **PR brief** | Everything one neo worker needs to build one PR. `/matrix` writes one for each PR. It has no ID of its own: name it by chain and PR, such as "CH-2, PR 1", and by its PR number after the PR opens. |
-| **work ID** | The ID that `agent-trace` groups a run's spans by: the ticket ID, or the chain ID when the chain has no ticket or its items span several tickets. |
+| **work ID** | The ID that `agent-trace` groups a run's spans by: the ticket ID. A chain with no ticket, or with items that span several tickets, uses an ID unique to the run, `<YYYY-MM-DD>-<short slug>.<chain ID>`, such as `2026-12-02-docs-cap.CH-1`. |
 
 ## The run
 

@@ -16,7 +16,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -87,7 +87,7 @@ def attrs_of(attributes: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 @contextmanager
-def recorder(*, collect_header: bool = True) -> Iterator[Recorder]:
+def recorder(*, collect_header: bool = True) -> Generator[Recorder]:
     """Start a recording server on a free port. With ``collect_header`` it answers like collect does."""
     state = Recorder(url="", port=0)
 
@@ -157,7 +157,7 @@ def health(port: int) -> tuple[int, dict[str, str], Any] | None:
 
 
 @contextmanager
-def collect(env: dict[str, str], *args: str) -> Iterator[int]:
+def collect(env: dict[str, str], *args: str) -> Generator[int]:
     """Run ``agent-trace collect`` on a free port until the block ends. Yields the port."""
     port = closed_port()
     process = subprocess.Popen(

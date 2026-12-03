@@ -181,6 +181,22 @@ def test_work_flag_binds_a_chain_id_for_later_calls(isolated_env: IsolatedEnv, t
     assert start["spanId"] == end["spanId"] == span_id("CH-2", "run")
 
 
+# Protects: a /matrix chain with no ticket can bind a work ID that is unique to its run.
+# Bug caught: the work ID pattern accepts only a bare `CH-1`, so every run with no ticket shares one trace.
+def test_work_flag_binds_a_run_unique_chain_id(isolated_env: IsolatedEnv, tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    work = "2026-12-02-docs-cap.CH-1"
+    with recorder() as server:
+        env = base_env(isolated_env.env, state, server.url, AGENT_TRACE_SESSION="s1")
+        first = run(["span", "start", "--id", "run", "--name", "neo run", "--kind", "phase", "--work", work], env)
+        result = run(["span", "end", "--id", "run", "--status", "ok"], env)
+    assert first.returncode == 0, first.stderr
+    assert result.returncode == 0, result.stderr
+    start, end = server.spans()
+    assert {a["key"]: a["value"].get("stringValue") for a in end["attributes"]}["run.ticket"] == work
+    assert start["spanId"] == end["spanId"] == span_id(work, "run")
+
+
 # Protects: AGENT_TRACE_WORK scopes a span.
 # Bug caught: emit ignores AGENT_TRACE_WORK, so the span lands in the session scope.
 def test_work_env_scopes_the_span(isolated_env: IsolatedEnv, tmp_path: Path) -> None:

@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument(
             "--work",
             dest="ticket",
-            help="work ID: a ticket ID such as ABC-123, or a chain ID such as CH-2 "
+            help="work ID: a ticket ID such as ABC-123, or a run-unique chain ID such as 2026-12-02-docs-cap.CH-1 "
             "(default: $AGENT_TRACE_WORK or the session binding)",
         )
 

@@ -183,3 +183,19 @@ def test_unsafe_url_prints_plain_text(tmp_path: Path) -> None:
     result = run(tmp_path)
     assert plain(result).count(" ◐ #412 running") == len(unsafe)
     assert "\x1b]" not in result.stdout
+
+
+def test_a_closed_chain_still_shows_and_folds_as_quiet(tmp_path: Path) -> None:
+    # Bug caught: a chain file in the "closed" state, which /matrix writes after its close comment, is
+    # skipped as unknown, so the router's stale entry for that chain shows instead.
+    write_status(tmp_path, [{"id": "CH-1", "state": "merging", "pr": 412}])
+    write_chain(tmp_path, {"id": "CH-1", "state": "closed", "pr": 412, "updated": ago(1)})
+    line = plain(run(tmp_path))
+    assert "CH-1 ✔ #412 closed" in line
+    assert "merging" not in line
+    others = [{"id": f"CH-{n}", "state": "running"} for n in range(2, 8)]
+    write_status(tmp_path, [*others, {"id": "CH-1", "state": "merging", "pr": 412}])
+    line = plain(run(tmp_path))
+    assert "CH-2 ◐ running" in line
+    assert "+1 closed" in line
+    assert "CH-1" not in line

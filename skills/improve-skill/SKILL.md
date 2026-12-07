@@ -69,6 +69,8 @@ Apply the constraint, example, and instruction-ownership rules in [checklist sec
 
 Classify every instruction as a hard guardrail, contextual default, or redundant guidance before retaining or rewriting it.
 
+Then apply the [prose-or-code test](references/prose-or-code.md) to each hard guardrail and each step that names an exact operation. Report each instruction that a tested script serves better than prose. Build the script only when the request authorises a change to the skill.
+
 ### Step 7: Fix Writing Style
 
 Apply the practical STE audit procedure in [checklist section 5](references/compliance-checklist.md#5-writing-style). Check the target SKILL.md, its description, and authored prose in loaded bundled references.

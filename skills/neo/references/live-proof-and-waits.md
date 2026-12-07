@@ -27,10 +27,10 @@ To hand off a long wait:
 
 1. Run each check that can pass now, and tick those items as Close step 4 says.
 2. Do Close steps 1 and 2 for your own sessions. End each open `agent-trace` span, and open no span for the long wait.
-3. Write the hand-off note to the path that the PR brief names, in the format below. A new session with no other context must be able to run the proof from it. Run `python3 <matrix skill dir>/scripts/handoff.py check <note>`, and fix each field that it refuses.
+3. Write the hand-off note to the path that the PR brief names, in the format below. A new session with no other context must be able to run the proof from it.
 4. Stop your heartbeat and each PR watcher. Keep the outbox watch until step 6, so an answer from `/matrix` still wakes you.
 5. Send `/matrix` the path of the note and your close draft for the items that you ticked.
-6. When `/matrix` confirms the note, run `python3 <matrix skill dir>/scripts/handoff.py accept <note> <chain status file> --note "<few words>"`. It checks the note again, then writes the state `accepted` with `wake_at` and `handoff`. Never write `accepted` by hand. This is your last write, and it ends the outbox watch with `event: chain-accepted`. Never start the watch again after that event.
+6. When `/matrix` confirms the note, run `python3 <matrix skill dir>/scripts/handoff.py accept <note> <chain status file> --wake-at <the Earliest time of the note> --note "<few words>"`. It writes the state `accepted` with `wake_at` and `handoff`, and it refuses a time with no zone. Never write `accepted` by hand. This is your last write, and it ends the outbox watch with `event: chain-accepted`. Never start the watch again after that event.
 7. End the turn and start no wait. `/matrix` closes your session.
 
 Never run `accept` before `/matrix` confirms the note: no worker is open after that write, so a note with a gap can no longer be fixed by the session that knows the answer.
@@ -58,6 +58,6 @@ Never run `accept` before `/matrix` confirms the note: no worker is open after t
 ```
 
 - Give the command in full, with each ID and time bound filled in. `/matrix` runs it as written. Put it on the `Command:` line, or in a code block under that line.
-- Keep the five field names of the Event section as they are, and give `Earliest` as a UTC ISO time with its zone, such as `2026-12-09T08:45:00Z`. `handoff.py` reads them.
+- Give `Earliest` as a UTC ISO time with its zone, such as `2026-12-09T08:45:00Z`, and pass the same time to `--wake-at`.
 - Write only a read-only command. A check that changes state stays with a worker.
 - Put no secret in the note.

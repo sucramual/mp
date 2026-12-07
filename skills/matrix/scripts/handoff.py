@@ -1,17 +1,17 @@
 """Write and read the "accepted" state of a /matrix chain: a worker handed off a long wait and ended.
 
 Usage:
-  handoff.py check <note>                   print the fields of a hand-off note, or refuse it
-  handoff.py accept <note> <status file> [--note <few words>]
-                                            check the note, then write the chain status file with the
-                                            state "accepted", "wake_at" from the note, and "handoff"
+  handoff.py accept <note> <status file> --wake-at <UTC ISO time> [--note <few words>]
+                                            write the chain status file with the state "accepted",
+                                            "wake_at", and "handoff", the path of the hand-off note
   handoff.py due <chain status folder>      print one JSON line for each accepted chain, with a verdict:
                                             "due", "waiting", or "invalid"
 
-A refusal exits 2, names each problem on stderr, and writes nothing. `accept` keeps the "id", "pr", and
-"url" of the status file, so the file must exist with its chain ID. No worker is open after "accepted",
-so a note with a gap must never reach that state. `due` exists because a router that compares dates by
-reading can skip a proof, and that comparison is the only thing that recovers a lost wake.
+A refusal exits 2, names the problem on stderr, and writes nothing. `accept` refuses a time with no
+zone and a note path with no file, and it keeps the "id", "pr", and "url" of the status file, so that
+file must exist with its chain ID. It does not read the note: an agent reads a note, and code reads
+only the JSON status file. `due` exists because a router that compares dates by reading can skip a
+proof, and that comparison is the only thing that recovers a lost wake.
 """
 
 from __future__ import annotations
@@ -20,14 +20,9 @@ import argparse
 import datetime as dt
 import json
 import os
-import re
 import sys
 import tempfile
 from pathlib import Path
-
-FIELDS = ("Waits for", "Earliest", "Command", "Pass when", "On fail")  # the Event section of the note
-FIELD = re.compile(rf"^- ({'|'.join(FIELDS)}):[ \t]*(.*)$")
-PLACEHOLDER = re.compile(r"^<[^<>]*>$")  # a line of the note format that nobody filled in
 
 
 class Refusal(Exception):
@@ -44,45 +39,6 @@ def wake_time(value: object) -> dt.datetime:
     return time.astimezone(dt.UTC)
 
 
-def unfenced(value: str) -> str:
-    """Drop the Markdown fence lines of a field, so an empty code block counts as an empty field."""
-    return "\n".join(line for line in value.splitlines() if not line.strip().startswith("```")).strip()
-
-
-def read_note(path: Path) -> dict[str, str]:
-    try:
-        lines = path.read_text().splitlines()
-    except OSError as error:
-        raise Refusal(f"{path}: cannot read the hand-off note ({error.strerror})") from error
-    found: dict[str, list[str]] = {}
-    current: list[str] | None = None
-    for line in lines:
-        match = FIELD.match(line)
-        if match:
-            current = found.setdefault(match[1], [])
-            current.append(match[2])
-        elif line.startswith(("- ", "#")):
-            current = None  # another bullet or a heading ends the field
-        elif current is not None:
-            current.append(line)
-    values = {name: "\n".join(found.get(name, [])).strip() for name in FIELDS}
-    content = {name: unfenced(value) for name, value in values.items()}  # a Markdown fence is not content
-    problems = [f"{name}: missing or empty" for name in FIELDS if not content[name]]
-    problems += [
-        f"{name}: still holds the format text {content[name]}" for name in FIELDS if PLACEHOLDER.match(content[name])
-    ]
-    if values["Earliest"] and not PLACEHOLDER.match(values["Earliest"]):
-        try:
-            values["Earliest"] = wake_time(values["Earliest"]).isoformat()
-        except ValueError:
-            problems.append(
-                f"Earliest: {values['Earliest']!r} is not a UTC ISO time with a zone, such as 2026-12-09T08:45:00Z"
-            )
-    if problems:
-        raise Refusal("\n".join(f"{path}: {problem}" for problem in problems))
-    return values
-
-
 def write_atomic(path: Path, chain: dict) -> None:
     """Write a temporary file in the same folder, then rename it, so a reader never sees half a file."""
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
@@ -95,8 +51,15 @@ def write_atomic(path: Path, chain: dict) -> None:
         raise
 
 
-def accept(note: Path, status: Path, words: str | None) -> None:
-    values = read_note(note)
+def accept(note: Path, status: Path, wake_at: str, words: str | None) -> None:
+    if not note.is_file():
+        raise Refusal(f"{note}: no hand-off note at this path")
+    try:
+        when = wake_time(wake_at).isoformat()
+    except ValueError as error:
+        raise Refusal(
+            f"--wake-at {wake_at!r} is not a UTC ISO time with a zone, such as 2026-12-09T08:45:00Z"
+        ) from error
     try:
         chain = json.loads(status.read_text())
         chain_id = chain["id"]
@@ -105,12 +68,12 @@ def accept(note: Path, status: Path, words: str | None) -> None:
     if not isinstance(chain_id, str):
         raise Refusal(f"{status}: the chain id must be a string")
     kept = {key: chain[key] for key in ("id", "pr", "url") if key in chain}
-    new = {**kept, "state": "accepted", "wake_at": values["Earliest"], "handoff": str(note.resolve())}
+    new = {**kept, "state": "accepted", "wake_at": when, "handoff": str(note.resolve())}
     if words:
         new["note"] = words
     new["updated"] = dt.datetime.now(dt.UTC).isoformat()
     write_atomic(status, new)
-    print(f"accepted {chain_id}: wake_at {values['Earliest']}")
+    print(f"accepted {chain_id}: wake_at {when}")
 
 
 def due(folder: Path) -> None:
@@ -134,19 +97,16 @@ def due(folder: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("check").add_argument("note", type=Path)
     accepting = commands.add_parser("accept")
     accepting.add_argument("note", type=Path)
     accepting.add_argument("status", type=Path)
+    accepting.add_argument("--wake-at", required=True)
     accepting.add_argument("--note", dest="words")
     commands.add_parser("due").add_argument("folder", type=Path)
     args = parser.parse_args()
     try:
-        if args.command == "check":
-            for name, value in read_note(args.note).items():
-                print(f"{name}: {value}")
-        elif args.command == "accept":
-            accept(args.note, args.status, args.words)
+        if args.command == "accept":
+            accept(args.note, args.status, args.wake_at, args.words)
         else:
             due(args.folder)
     except Refusal as refusal:

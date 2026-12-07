@@ -183,3 +183,13 @@ def test_due_refuses_a_folder_that_does_not_exist(tmp_path: Path) -> None:
     assert result.returncode == 2
     assert "missing" in result.stderr
     assert result.stdout == ""
+
+
+def test_accept_refuses_a_command_whose_fenced_block_is_empty_or_holds_the_template_text(tmp_path: Path) -> None:
+    command = "- Command: bq query --nouse_legacy_sql 'SELECT COUNT(*) FROM t WHERE day >= \"2026-12-07\"'"
+    for n, block in enumerate(
+        ["- Command:\n  ```sh\n  ```", "- Command:\n  ```sh\n  <the exact read-only command or query>\n  ```"]
+    ):
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        refused(folder, NOTE.replace(command, block), "Command")

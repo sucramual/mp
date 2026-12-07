@@ -44,6 +44,11 @@ def wake_time(value: object) -> dt.datetime:
     return time.astimezone(dt.UTC)
 
 
+def unfenced(value: str) -> str:
+    """Drop the Markdown fence lines of a field, so an empty code block counts as an empty field."""
+    return "\n".join(line for line in value.splitlines() if not line.strip().startswith("```")).strip()
+
+
 def read_note(path: Path) -> dict[str, str]:
     try:
         lines = path.read_text().splitlines()
@@ -61,9 +66,10 @@ def read_note(path: Path) -> dict[str, str]:
         elif current is not None:
             current.append(line)
     values = {name: "\n".join(found.get(name, [])).strip() for name in FIELDS}
-    problems = [f"{name}: missing or empty" for name in FIELDS if not values[name]]
+    content = {name: unfenced(value) for name, value in values.items()}  # a Markdown fence is not content
+    problems = [f"{name}: missing or empty" for name in FIELDS if not content[name]]
     problems += [
-        f"{name}: still holds the format text {values[name]}" for name in FIELDS if PLACEHOLDER.match(values[name])
+        f"{name}: still holds the format text {content[name]}" for name in FIELDS if PLACEHOLDER.match(content[name])
     ]
     if values["Earliest"] and not PLACEHOLDER.match(values["Earliest"]):
         try:

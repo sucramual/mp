@@ -26,8 +26,6 @@ Never propose a script that parses prose to check it. Such a parser collects one
 - Leave the check to the agent that reads the text.
 - Move the fields that code must read into data, such as a JSON block or an argument, and check that.
 
-In one change, a script parsed a Markdown note to check five fields. The first review found an edge in the parser, and the parser was then removed for a typed argument.
-
 ## Report a candidate
 
 Report each candidate in the diagnosis as a High finding. Record:

@@ -11,6 +11,10 @@ It reads the hook JSON on stdin and checks each simple command in a Bash tool ca
     `enablePullRequestAutoMerge` is always blocked.
   - `spacectl` may run only read commands (READ_ONLY_SPACECTL).
 
+It also blocks one mistake that is not irreversible but that agents repeat: when the agent's shell is zsh
+(SHELL ends in `zsh`), a `$NAME:` before a zsh modifier letter, as in `git show $R:libs/x`. zsh reads `:l` as a
+modifier of `$R`, so the command gets a wrong value. Single quotes, heredoc bodies, comments, and `${NAME}:` pass.
+
 Allow: exit 0 with no output. Block: exit 2 with the reason on stderr; both agents read this as a block.
 A heredoc body is input, so its quoting is not checked, unless a body names gh, spacectl, graphql, or a merge mutation.
 Then, when a shell or a guarded command reads the body, the whole call is checked as written, and bad quoting fails
@@ -63,6 +67,9 @@ GUARDED_WORD = re.compile(r"\b(gh|spacectl|graphql|mergePullRequest|enqueuePullR
 # A command that may run a heredoc body as shell code. With one of these, the guard keeps the whole call.
 # A dot or a dash before or after the name means a file name, such as run.sh, not the command.
 SHELL_READER = re.compile(r"(?<![\w.-])(bash|sh|zsh|ssh|eval|source|xargs)(?![\w.-])")
+# `$NAME:` before a letter that zsh 5.9 reads as a modifier of an unbraced variable, such as :l, :h, :t, :s, or :A.
+# zsh leaves every other letter alone: `$HOST:file` stays `host:file`.
+ZSH_MODIFIER = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*):([acehlqrstuAPQ][A-Za-z0-9_.-]*)")
 MERGE_ENDPOINT = re.compile(r"(?:https://api\.github\.com)?/?repos/[^/]+/[^/]+/pulls/[^/]+/merge(?:-async)?/?")
 # gh api flags that take a value. Every other flag is a switch.
 GH_API_VALUE_FLAGS = {
@@ -385,6 +392,49 @@ def check_command(command: str, cwd: Path) -> None:
             check_spacectl(args)
 
 
+def without_heredoc_bodies(command: str) -> str:
+    """Remove each heredoc body and its end line. A body with no end line runs to the end of the command."""
+    lines = command.split("\n")
+    kept: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        kept.append(line)
+        index += 1
+        for match in HEREDOC.finditer(line):
+            strip_tabs, delimiter = match.group(1) == "-", match.group(3)
+            while index < len(lines) and (lines[index].lstrip("\t") if strip_tabs else lines[index]) != delimiter:
+                index += 1
+            index += 1
+    return "\n".join(kept)
+
+
+def check_zsh_modifier(command: str) -> None:
+    """Block `$NAME:` before a zsh modifier letter, outside single quotes, heredoc bodies, and comments."""
+    text = without_heredoc_bodies(command)
+    index, double = 0, False
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+        elif char == "'" and not double:
+            end = text.find("'", index + 1)
+            index = len(text) if end < 0 else end + 1
+        elif char == "#" and not double and (index == 0 or text[index - 1] in " \t\n;"):
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+        else:
+            match = ZSH_MODIFIER.match(text, index) if char == "$" else None
+            if match:
+                name, rest = match.groups()
+                raise Blocked(
+                    f"zsh reads `${name}:{rest[0]}` as the variable {name} with the modifier `:{rest[0]}`, so "
+                    f"`${name}:{rest}` gets a wrong value. Write `${{{name}}}:{rest}`."
+                )
+            double = double != (char == '"')
+            index += 1
+
+
 def read_input(raw: str) -> tuple[str, str | None, Path]:
     """Return (tool name, command or None, cwd) from the hook JSON."""
     try:
@@ -417,6 +467,8 @@ def main() -> int:
         _, command, cwd = read_input(sys.stdin.read())
         if command is not None:
             check_command(command, cwd)
+            if os.path.basename(os.environ.get("SHELL", "")) == "zsh":
+                check_zsh_modifier(command)
     except BadInput as error:
         print(f"{PREFIX}the hook could not parse its input ({error}), so it blocks the call.", file=sys.stderr)
         return 2

@@ -8,6 +8,7 @@ The installer runs on temp settings files; the tests parse the JSON it writes.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -33,9 +34,11 @@ SPACELIFT_REASON = "Spacelift is read-only for agents"
 PARSE_REASON = "could not parse its input"
 
 
-def run_guard(stdin: str, cwd: Path) -> subprocess.CompletedProcess[str]:
+def run_guard(stdin: str, cwd: Path, shell: str = "/bin/zsh") -> subprocess.CompletedProcess[str]:
+    """Run the hook as an agent whose login shell is `shell` runs it. The agent passes SHELL on to the hook."""
+    env = {**os.environ, "SHELL": shell}
     return subprocess.run(
-        [sys.executable, str(GUARD)], input=stdin, cwd=cwd, text=True, capture_output=True, timeout=30
+        [sys.executable, str(GUARD)], input=stdin, cwd=cwd, text=True, capture_output=True, timeout=30, env=env
     )
 
 
@@ -341,6 +344,76 @@ def test_allows_reads_behind_exec_wrappers(command: str, tmp_path: Path):
     assert result.returncode == 0, f"should allow: {command}\n{result.stderr}"
     assert result.stderr == ""
     assert result.stdout == ""
+
+
+# --- zsh `$NAME:` modifiers --------------------------------------------------------------------------------------
+
+ZSH_BLOCKED = [
+    ("git show $R:libs/shared/x.ts", "${R}:libs"),
+    ('git show "$R:AGENTS.md"', "${R}:AGENTS.md"),
+    ("cd repo && git show $BASE_REF:src/a.py | head -5", "${BASE_REF}:src"),
+    ("git diff ${A}:tools/x $B:tools/x", "${B}:tools"),
+    ('echo "it\'s here" && git show $R:libs/x', "${R}:libs"),
+    ("echo 'one' && git show $R:libs/x # 'two'", "${R}:libs"),
+    ("R=origin/main\ngit show $R:tests/conftest.py", "${R}:tests"),
+    ("chown $USER:staff file", "${USER}:staff"),
+    ("cat <<'EOF'\nnote\nEOF\ngit show $R:libs/x", "${R}:libs"),
+]
+
+
+# Protects: in zsh, a command with `$NAME:` and a modifier letter is refused before it runs, with the safe form.
+# Bug caught (3 agent runs to 2026-12-07): zsh read `git show $R:libs/x` as `$R` with the modifier `:l`, so git
+# got "origin/mainibs/x" and failed with "unknown revision". A guide line had the rule, and agents skipped it.
+@pytest.mark.parametrize(("command", "safe_form"), ZSH_BLOCKED)
+def test_blocks_a_zsh_variable_modifier(command: str, safe_form: str, tmp_path: Path):
+    result = run_guard(bash(command, tmp_path), tmp_path)
+    assert result.returncode == 2, f"should block: {command}\n{result.stderr}"
+    assert "zsh" in result.stderr
+    assert safe_form in result.stderr
+    assert result.stdout == ""
+
+
+ZSH_ALLOWED = [
+    "git show ${R}:libs/x",
+    'git show "${R}:libs/x"',
+    "echo '$R:libs/x'",
+    "perl -ne 'print \"$h:line\\n\"' file",
+    "bash -c 'git show $R:libs/x'",
+    "cat > notes.md <<'EOF'\nRun git show $R:libs/x\nEOF",
+    "cat > notes.md <<EOF\nRun git show $R:libs/x\nEOF",
+    "cat <<-EOF | tee out\n\tgit show $R:libs/x\n\tEOF",
+    "echo \\$R:libs",
+    "git log -1 # then compare $R:libs",
+    "scp $HOST:file .",  # zsh has no :f modifier that changes the value, so the text is unchanged.
+    "export PATH=$HOME/bin:$PATH:/usr/local/bin",
+    'curl "http://$HOST:$PORT/x" "http://$HOST:8080/y"',
+    'echo "$name: done" "$a:-" $b:',
+    "git show origin/main:libs/x",
+]
+
+
+# Protects: the check blocks only a clear match. Bug caught: a check that blocks `$NAME:` in single quotes, in a
+# heredoc body, in a comment, in the `${NAME}:` form, or before a character that is no modifier stops valid work.
+@pytest.mark.parametrize("command", ZSH_ALLOWED)
+def test_allows_text_that_zsh_does_not_read_as_a_modifier(command: str, tmp_path: Path):
+    result = run_guard(bash(command, tmp_path), tmp_path)
+    assert result.returncode == 0, f"should allow: {command}\n{result.stderr}"
+    assert result.stderr == ""
+    assert result.stdout == ""
+
+
+# Protects: the check runs only where zsh runs the command. Bug caught: a block in bash, where `$R:libs` is valid.
+@pytest.mark.parametrize("shell", ["/bin/bash", "/usr/bin/sh", ""])
+def test_allows_a_variable_before_a_colon_in_other_shells(shell: str, tmp_path: Path):
+    result = run_guard(bash("git show $R:libs/x", tmp_path), tmp_path, shell=shell)
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
+def test_allows_a_codex_list_command_with_a_variable_before_a_colon(tmp_path: Path):
+    # Codex sends a list of words that no shell expands, so `$R:libs` is plain text there.
+    result = run_guard(bash(["git", "show", "$R:libs/x"], tmp_path, tool="exec_command"), tmp_path)
+    assert result.returncode == 0, result.stderr
 
 
 def test_allows_other_tools(tmp_path: Path):

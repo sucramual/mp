@@ -167,7 +167,7 @@ Choose the owner by scope:
 | Command semantics, parameters, or tool constraints | Tool description or script help |
 | Detailed domain knowledge | Navigable source documentation or a selectively loaded reference |
 
-Do not weaken a hard contract merely to reduce tokens. Remove duplication from the narrower or less authoritative surface, retaining a pointer only when it materially improves discovery.
+Do not weaken a hard contract merely to reduce tokens. Remove duplication from the narrower or less authoritative surface, retaining a pointer only when it materially improves discovery. When a hard guardrail or an exact operation is mechanical, apply the test in [prose-or-code.md](prose-or-code.md), and report each instruction that passes as a High finding: a candidate for a tested script.
 
 ## 7. Body Content Anti-Patterns
 
@@ -221,7 +221,7 @@ For each skill, check:
 3. The body has no activation guidance that belongs in the description.
 4. SKILL.md stays under 500 lines, or has a justified progressive-disclosure structure.
 5. Every reference file is linked from SKILL.md.
-6. The guidance is concept-focused and current; apply the example, constraint, ownership, and subtraction rules.
+6. The guidance is concept-focused and current; apply the example, constraint, ownership, subtraction, and prose-or-code rules.
 7. Audit practical STE style using [section 5](#5-writing-style). Include the target SKILL.md, its description, and authored prose in loaded bundled references.
 8. Record style findings, meaning-preserving corrections, reviewed files, and the manual review method when applicable.
 9. Validate with an available skill authoring tool. Do not assume CI or a helper script provides frontmatter validation.

@@ -23,6 +23,7 @@ SCRIPT = REPO_ROOT / "skills" / "review-pr" / "scripts" / "watch-pr.sh"
 # The fake gh answers each endpoint from a JSON file: REST paths by their path, GraphQL by `graphql`.
 # From poll CHANGE_AT on, it answers from the "after" file when one exists. It counts polls by the
 # GraphQL reads, which the watcher makes once per poll.
+# It fails the first FAIL_TIMES reads of the endpoint FAIL_KEY with FAIL_MESSAGE, as a network error does.
 FAKE_GH = r"""#!/bin/bash
 set -u
 endpoint="" jq=""
@@ -36,6 +37,13 @@ while [ $# -gt 0 ]; do
   shift
 done
 key=$(printf '%s' "${endpoint%%\?*}" | tr '/' '_')
+if [ "$key" = "${FAIL_KEY:-}" ]; then
+  echo x >> "$FAKE_DIR/failures"
+  if [ "$(wc -l < "$FAKE_DIR/failures" | tr -d ' ')" -le "${FAIL_TIMES:-0}" ]; then
+    echo "${FAIL_MESSAGE:-HTTP 502: Bad Gateway}" >&2
+    exit 1
+  fi
+fi
 if [ "$key" = "graphql" ]; then
   echo x >> "$FAKE_DIR/polls"
 fi
@@ -69,7 +77,7 @@ def pr(
     review: str | None = "REVIEW_REQUIRED",
     head: str = SHA,
     checks: Sequence[Mapping[str, object]] = (check("backend", None),),
-    protected: Sequence[str] = (),
+    protected: Sequence[str] | None = (),
 ) -> dict[str, object]:
     """The GraphQL answer for the PR: its state, mergeability, review decision, head, and checks."""
     rollup = {"contexts": {"nodes": list(checks)}}
@@ -80,7 +88,10 @@ def pr(
         "reviewDecision": review,
         "headRefOid": head,
         "commits": {"nodes": [node]},
-        "baseRef": {"branchProtectionRule": {"requiredStatusCheckContexts": list(protected)}},
+        # A repository that uses rulesets has no branch protection rule: GitHub answers null.
+        "baseRef": {
+            "branchProtectionRule": None if protected is None else {"requiredStatusCheckContexts": list(protected)}
+        },
     }
     return {"data": {"repository": {"pullRequest": pull}}}
 
@@ -88,6 +99,8 @@ def pr(
 BASE: dict[str, object] = {
     "graphql": pr(),
     "user": {"login": "agent"},
+    "repos_o_r_pulls_7": {"base": {"ref": "main"}},
+    "repos_o_r_rules_branches_main": [],
     "repos_o_r_issues_7_comments": [
         {"id": 1, "updated_at": "2026-11-02T10:00:00Z", "user": {"login": "chatgpt-codex-connector[bot]"}},
         {"id": 2, "updated_at": "2026-11-02T10:00:00Z", "user": {"login": "nx-cloud[bot]"}},
@@ -111,6 +124,8 @@ def _run(
     timeout: int | None = None,
     state_dir: Path | None = None,
     options_last: bool = False,
+    fail: tuple[str, int] | None = None,
+    fail_message: str | None = None,
 ):
     fake = tmp_path / "fake"
     fake.mkdir(parents=True)
@@ -131,8 +146,13 @@ def _run(
         "FAKE_DIR": str(fake),
         "CHANGE_AT": str(change_at),
         "WATCH_PR_POLL_SECONDS": "0",
+        "WATCH_PR_RETRY_SECONDS": "0",
         "WATCH_PR_STATE_DIR": str(state_dir or tmp_path / "state"),
     }
+    if fail is not None:
+        env |= {"FAIL_KEY": fail[0], "FAIL_TIMES": str(fail[1])}
+    if fail_message is not None:
+        env["FAIL_MESSAGE"] = fail_message
     options: list[str] = []
     if timeout is not None:
         options += ["--timeout", str(timeout)]
@@ -409,3 +429,61 @@ def test_bot_status_comments_do_not_end_the_wait_but_findings_do(tmp_path: Path)
     inline = [comment(17, "coderabbitai[bot]", "Rate limit handling is wrong here.")]
     result, _ = _run(tmp_path / "third", {"repos_o_r_pulls_7_comments": inline}, 2)
     assert _events(result) == ["event: comment"]
+
+
+def ruleset(*contexts: str) -> list[dict[str, object]]:
+    """The REST answer for the rules of a branch: other rule types, and one rule that requires these checks."""
+    required = [{"context": context} for context in contexts]
+    return [
+        {"type": "pull_request", "parameters": {"required_approving_review_count": 1}},
+        {"type": "required_status_checks", "parameters": {"required_status_checks": required}},
+    ]
+
+
+def test_a_check_that_a_ruleset_requires_with_no_run_yet_is_not_a_pass(tmp_path: Path) -> None:
+    # Bug (agent run, 2026-12-03): the repository required its checks through a ruleset, so it had no branch
+    # protection rule. The watcher saw one required run that had passed, and printed "checks-passed" and "ready"
+    # before the second required check was created.
+    rules = {"repos_o_r_rules_branches_main": ruleset("backend", "e2e")}
+    base = {"graphql": pr(checks=[check("backend", "SUCCESS")], review="APPROVED", protected=None), **rules}
+    started = pr(checks=[check("backend", "SUCCESS"), check("e2e", None)], review="APPROVED", protected=None)
+    state = tmp_path / "state"
+    # The first run has no record, so it reports what it found: the approval, and no check event.
+    result, _ = _run(tmp_path, {}, change_at=999, base=base, state_dir=state)
+    assert _events(result) == ["event: review-decision APPROVED"]
+
+    result, polls = _run(tmp_path / "second", {"graphql": started}, change_at=2, base=base, timeout=1, state_dir=state)
+    assert _events(result) == ["event: timeout"]
+    assert polls >= 2, "the wait should have seen the new run before it timed out"
+
+    done = pr(checks=[check("backend", "SUCCESS"), check("e2e", "SUCCESS")], review="APPROVED", protected=None)
+    result, _ = _run(tmp_path / "third", {"graphql": done}, change_at=2, base=base, state_dir=state)
+    assert _events(result) == ["event: ready", "event: checks-passed"]
+
+
+def test_a_repository_whose_plan_has_no_rulesets_is_still_watched(tmp_path: Path) -> None:
+    # Bug a careless fix makes: GitHub answers 403 for the rules of a private repository on a plan without
+    # rulesets. Such a repository has no ruleset, so the watcher must go on with no ruleset checks, not exit.
+    message = "gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)"
+    after = {"graphql": pr(checks=[check("backend", "SUCCESS")])}
+    result, _ = _run(tmp_path, after, change_at=2, fail=("repos_o_r_rules_branches_main", 99), fail_message=message)
+    assert _events(result) == ["event: checks-passed"]
+
+
+def test_a_read_that_fails_and_then_works_does_not_end_the_wait(tmp_path: Path) -> None:
+    # Bug (agent runs, 5 retros to 2026-12-07): one GitHub request in a poll timed out, the watcher exited 1,
+    # and the worker spent a turn to start it again, 6 times in one run. A single read worked each time.
+    review = [{"id": 9, "state": "COMMENTED", "user": {"login": "someone"}}]
+    for name, key in (("rest", "repos_o_r_pulls_7_comments"), ("graphql", "graphql")):
+        result, _ = _run(tmp_path / name, {"repos_o_r_pulls_7_reviews": review}, change_at=3, fail=(key, 2))
+        assert _events(result) == ["event: review"], f"a {name} read failed twice and then worked"
+        assert "read failed" not in result.stderr
+
+
+def test_a_failed_read_does_not_leave_part_of_its_answer_behind(tmp_path: Path) -> None:
+    # Bug a careless fix makes: the activity read is four requests. A retry that keeps the output of the failed
+    # attempt reads each earlier comment twice, or takes a half answer as the PR state.
+    state = tmp_path / "state"
+    _run(tmp_path, {}, change_at=999, timeout=1, state_dir=state, fail=("repos_o_r_issues_7_reactions", 2))
+    recorded = (state / "o_r_7").read_text().splitlines()
+    assert [line for line in recorded if line.startswith("comment ")] == ["comment 1 2026-11-02T10:00:00Z"]

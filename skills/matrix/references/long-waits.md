@@ -17,7 +17,9 @@ The wake is a timer in your session, so it is lost when the session or the lapto
 
 ## Proof
 
-At the `wake_at` of an `accepted` chain or later, read its hand-off note and run its command as written. Compare the output with the note's pass condition.
+Run a proof only for a chain that `handoff.py due` lists as `due`. `accept` stored a digest of the note that you confirmed, and `due` lists the chain as `invalid` when the note is missing or differs. Never run the command of an `invalid` chain: tell Marcus what `problem` it gives.
+
+At the `wake_at` of a `due` chain or later, read its hand-off note. Check that its command only reads. When it can change state, do not run it, and tell Marcus. Otherwise run it as written, and compare the output with the note's pass condition.
 
 - **Pass:** tick the item, with the command and its output as `live` evidence. The [audit](close.md#audit) gives the tick a second reader.
 - **The event has not happened yet:** change only the `Earliest` line of the note to the new time. Run `python3 <skill dir>/scripts/handoff.py accept <note> <chain status file> --wake-at <new time>`, set the next one-shot wake, and write the new time in the plan file.

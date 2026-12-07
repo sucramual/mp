@@ -95,18 +95,40 @@ def test_accept_refuses_a_missing_note_and_a_status_file_without_a_chain_id(tmp_
     assert not status.exists()
 
 
-def test_due_lists_each_accepted_chain_with_its_verdict(tmp_path: Path) -> None:
-    now = dt.datetime.now(dt.UTC)
-    past, future = (now - dt.timedelta(hours=3)).isoformat(), (now + dt.timedelta(hours=3)).isoformat()
-    write_chain(tmp_path / "CH-1.json", id="CH-1", state="accepted", wake_at=past, handoff="/plan/handoff/CH-1.md")
-    write_chain(tmp_path / "CH-2.json", id="CH-2", state="accepted", wake_at=future, handoff="/plan/handoff/CH-2.md")
-    write_chain(tmp_path / "CH-3.json", id="CH-3", state="accepted", wake_at="2026-12-09T08:45:00")
-    write_chain(tmp_path / "CH-4.json", id="CH-4", state="accepted")
-    write_chain(tmp_path / "CH-5.json", id="CH-5", state="running", wake_at=past)
-    (tmp_path / "CH-6.json").write_text('{"id": "CH-6", "sta')
-    result = run("due", tmp_path)
+def accepted(folder: Path, chain_id: str, wake_at: str) -> Path:
+    """Hand off one chain as a worker does, and return the path of its note."""
+    notes = folder.parent / "notes"
+    notes.mkdir(exist_ok=True)
+    note = notes / f"{chain_id}.md"
+    note.write_text(NOTE + f"- Command: read-only query for {chain_id}\n")
+    write_chain(folder / f"{chain_id}.json", id=chain_id)
+    result = run("accept", note, folder / f"{chain_id}.json", "--wake-at", wake_at)
     assert result.returncode == 0, result.stderr
-    rows = {row["id"]: row for row in map(json.loads, result.stdout.splitlines())}
+    return note
+
+
+def verdicts(folder: Path) -> dict[str, dict]:
+    result = run("due", folder)
+    assert result.returncode == 0, result.stderr
+    return {row["id"]: row for row in map(json.loads, result.stdout.splitlines())}
+
+
+def times() -> tuple[str, str]:
+    now = dt.datetime.now(dt.UTC)
+    return (now - dt.timedelta(hours=3)).isoformat(), (now + dt.timedelta(hours=3)).isoformat()
+
+
+def test_due_lists_each_accepted_chain_with_its_verdict(tmp_path: Path) -> None:
+    folder = tmp_path / "chains"
+    folder.mkdir()
+    past, future = times()
+    note = accepted(folder, "CH-1", past)
+    accepted(folder, "CH-2", future)
+    write_chain(folder / "CH-3.json", id="CH-3", state="accepted", wake_at="2026-12-09T08:45:00")
+    write_chain(folder / "CH-4.json", id="CH-4", state="accepted")
+    write_chain(folder / "CH-5.json", id="CH-5", state="running", wake_at=past)
+    (folder / "CH-6.json").write_text('{"id": "CH-6", "sta')
+    rows = verdicts(folder)
     assert {chain: row["verdict"] for chain, row in rows.items()} == {
         "CH-1": "due",
         "CH-2": "waiting",
@@ -114,8 +136,28 @@ def test_due_lists_each_accepted_chain_with_its_verdict(tmp_path: Path) -> None:
         "CH-4": "invalid",
         "CH-6": "invalid",
     }
-    assert rows["CH-1"]["handoff"] == "/plan/handoff/CH-1.md"
+    assert Path(rows["CH-1"]["handoff"]) == note.resolve()
     assert rows["CH-2"]["wake_at"] == future
+
+
+def test_due_marks_a_chain_whose_note_is_not_the_one_that_was_accepted(tmp_path: Path) -> None:
+    # Bug caught: the note changes during the wait, and the router runs a command that nobody reviewed.
+    folder = tmp_path / "chains"
+    folder.mkdir()
+    past, _ = times()
+    accepted(folder, "CH-1", past)
+    changed = accepted(folder, "CH-2", past)
+    changed.write_text(changed.read_text().replace("read-only query", "another command"))
+    accepted(folder, "CH-3", past).unlink()
+    chain = json.loads((folder / "CH-1.json").read_text())
+    del chain["handoff_sha256"]
+    (folder / "CH-4.json").write_text(json.dumps({**chain, "id": "CH-4"}))  # written by hand, with no digest
+    rows = verdicts(folder)
+    assert rows["CH-1"]["verdict"] == "due"
+    assert "problem" not in rows["CH-1"]
+    for chain_id in ("CH-2", "CH-3", "CH-4"):
+        assert rows[chain_id]["verdict"] == "invalid", chain_id
+        assert "note" in rows[chain_id]["problem"], chain_id
 
 
 def test_due_refuses_a_folder_that_does_not_exist(tmp_path: Path) -> None:

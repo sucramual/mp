@@ -7,17 +7,23 @@ Usage:
   handoff.py due <chain status folder>      print one JSON line for each accepted chain, with a verdict:
                                             "due", "waiting", or "invalid"
 
+`accept` also stores the SHA-256 digest of the note as "handoff_sha256". `due` gives "invalid" with a
+"problem" when the note is missing or its digest differs, so a note that changed during the wait is
+never run as the one that was confirmed.
+
 A refusal exits 2, names the problem on stderr, and writes nothing. `accept` refuses a time with no
 zone and a note path with no file, and it keeps the "id", "pr", and "url" of the status file, so that
-file must exist with its chain ID. It does not read the note: an agent reads a note, and code reads
-only the JSON status file. `due` exists because a router that compares dates by reading can skip a
-proof, and that comparison is the only thing that recovers a lost wake.
+file must exist with its chain ID. It never parses the note: an agent reads its text, and code reads
+only its bytes for the digest, and the JSON status file. `due` exists because a router that
+compares dates by reading can skip a proof, and that comparison is the only thing that recovers a
+lost wake.
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import sys
@@ -68,7 +74,8 @@ def accept(note: Path, status: Path, wake_at: str, words: str | None) -> None:
     if not isinstance(chain_id, str):
         raise Refusal(f"{status}: the chain id must be a string")
     kept = {key: chain[key] for key in ("id", "pr", "url") if key in chain}
-    new = {**kept, "state": "accepted", "wake_at": when, "handoff": str(note.resolve())}
+    digest = hashlib.sha256(note.read_bytes()).hexdigest()  # binds the note that the router confirmed
+    new = {**kept, "state": "accepted", "wake_at": when, "handoff": str(note.resolve()), "handoff_sha256": digest}
     if words:
         new["note"] = words
     new["updated"] = dt.datetime.now(dt.UTC).isoformat()
@@ -88,9 +95,15 @@ def due(folder: Path) -> None:
                 continue
             row["id"] = chain["id"]
             row.update({key: chain[key] for key in ("wake_at", "handoff") if key in chain})
-            row["verdict"] = "due" if wake_time(chain["wake_at"]) <= now else "waiting"
-        except (OSError, ValueError, KeyError, TypeError):
-            pass  # a file that cannot be read may be an accepted chain, so it is reported and not skipped
+            verdict = "due" if wake_time(chain["wake_at"]) <= now else "waiting"
+            if hashlib.sha256(Path(chain["handoff"]).read_bytes()).hexdigest() != chain["handoff_sha256"]:
+                raise ValueError("the note is not the one that was accepted")
+            row["verdict"] = verdict
+        except OSError as error:
+            row["problem"] = f"cannot read the status file or the hand-off note ({error.strerror})"
+        except (ValueError, KeyError, TypeError) as error:
+            # A file that cannot be read may be an accepted chain, so it is reported and not skipped.
+            row["problem"] = f"no usable wake_at, or the hand-off note has no matching digest ({error!r})"
         print(json.dumps(row), flush=True)
 
 

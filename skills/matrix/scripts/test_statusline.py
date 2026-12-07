@@ -199,3 +199,44 @@ def test_a_closed_chain_still_shows_and_folds_as_quiet(tmp_path: Path) -> None:
     assert "CH-2 ◐ running" in line
     assert "+1 closed" in line
     assert "CH-1" not in line
+
+
+def later(minutes: int) -> str:
+    return (dt.datetime.now(dt.UTC) + dt.timedelta(minutes=minutes)).isoformat()
+
+
+def test_an_accepted_chain_shows_when_its_proof_is_due(tmp_path: Path) -> None:
+    # Bug caught: a chain file in the "accepted" state, which a worker writes when it hands off a long
+    # wait, is skipped as unknown, so the router's stale entry shows and the date of the wake is hidden.
+    write_status(tmp_path, [{"id": "CH-1", "state": "merged", "pr": 412}])
+    chain = {"id": "CH-1", "state": "accepted", "pr": 412, "note": "proof window", "updated": ago(1)}
+    write_chain(tmp_path, {**chain, "wake_at": later(26 * 60 + 30), "handoff": "/plan/handoff/CH-1.md"})
+    line = plain(run(tmp_path))
+    assert "CH-1 ◷ #412 proof window · due in 26h" in line
+    assert "merged" not in line
+
+
+def test_an_overdue_accepted_chain_says_so_and_never_folds(tmp_path: Path) -> None:
+    # Bug caught: the router's timer is lost while the laptop sleeps, and nothing shows that a proof is late.
+    others = [{"id": f"CH-{n}", "state": "running"} for n in range(3, 9)]
+    write_status(tmp_path, others)
+    write_chain(tmp_path, {"id": "CH-1", "state": "accepted", "wake_at": ago(200), "updated": ago(3000)})
+    write_chain(tmp_path, {"id": "CH-2", "state": "accepted", "wake_at": later(600), "updated": ago(5)}, "CH-2")
+    line = plain(run(tmp_path))
+    assert "CH-1 ◷ accepted · overdue 3h" in line
+    assert "+1 accepted" in line
+    assert "CH-2" not in line
+
+
+def test_an_accepted_chain_without_a_usable_date_is_shown_as_such(tmp_path: Path) -> None:
+    # Bug caught: a missing or broken wake_at hides the chain or the whole line, so a wait with no wake looks fine.
+    others = [{"id": f"CH-{n}", "state": "running"} for n in range(5, 11)]
+    write_status(tmp_path, others)
+    for n, wake_at in enumerate([None, "next week", "2026-12-09T08:45:00", 7], start=1):
+        chain = {"id": f"CH-{n}", "state": "accepted", "updated": ago(1)}
+        write_chain(tmp_path, chain if wake_at is None else {**chain, "wake_at": wake_at}, f"CH-{n}")
+    result = run(tmp_path)
+    line = plain(result)
+    assert result.returncode == 0
+    assert "CH-5 ◐ running" in line
+    assert line.count(" ◷ accepted · no wake date") == 4

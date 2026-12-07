@@ -3,7 +3,9 @@
 Claude Code passes the session JSON on stdin. The /matrix router writes
 `$XDG_STATE_HOME/matrix/<session_id>.json` (default `~/.local/state`), and each worker writes
 its own chain to `$XDG_STATE_HOME/matrix/<session_id>/<chain ID>.json`. A chain file wins over
-the router's entry for that chain. This script never fails: a missing or broken router file
+the router's entry for that chain. A chain in the "accepted" state waits for a dated event with no
+worker open: its `wake_at` (a UTC ISO time) says when the router runs the proof, and the line shows the
+chain as overdue after that time. This script never fails: a missing or broken router file
 prints nothing, so the main status line still shows, and a broken chain file is skipped.
 """
 
@@ -23,6 +25,7 @@ STYLE = {  # state: (icon, ANSI colour, shown in full when the line is folded)
     "merging": ("●", "32", True),
     "merged": ("✔", "32", False),
     "blocked": ("○", "2", False),
+    "accepted": ("◷", "36", False),  # the worker handed off a long wait and ended; loud when the wake is late
     "closed": ("✔", "2", False),  # /matrix posted the close comment, which ends the worker's waits
 }
 FOLD_AFTER = 5  # with more chains than this, quiet chains become counts
@@ -45,10 +48,33 @@ def age(updated: str, now: dt.datetime) -> str:
     return f"{minutes}m" if minutes < 120 else f"{minutes // 60}h"
 
 
+def span(minutes: int) -> str:
+    if minutes < 120:
+        return f"{minutes}m"
+    return f"{minutes // 60}h" if minutes < 48 * 60 else f"{minutes // (24 * 60)}d"
+
+
+def due(chain: dict, now: dt.datetime) -> tuple[str, bool]:
+    """Say when an accepted chain's proof is due, and whether it is late or has no usable date."""
+    try:
+        minutes = int((dt.datetime.fromisoformat(chain["wake_at"]) - now).total_seconds() // 60)
+    except (KeyError, TypeError, ValueError):  # missing, not a string, not a time, or a time with no zone
+        return "no wake date", True
+    return (f"due in {span(minutes)}", False) if minutes > 0 else (f"overdue {span(-minutes)}", True)
+
+
+def loud(chain: dict, now: dt.datetime) -> bool:
+    """A chain that stays in full when the line folds: its state says so, or its wake is late."""
+    return STYLE[chain["state"]][2] or (chain["state"] == "accepted" and due(chain, now)[1])
+
+
 def chain_text(chain: dict, now: dt.datetime) -> str:
     icon, code, _ = STYLE[chain["state"]]
     pr = f" {link(chain.get('url'), '#' + str(chain['pr']))}" if chain.get("pr") else ""
     note = chain.get("note") or chain["state"]
+    if chain["state"] == "accepted":
+        when, late = due(chain, now)
+        note, code = f"{note} · {when}", "31" if late else code
     return colour(code, f"{chain['id']} {icon}{pr} {note} · {age(chain['updated'], now)}")
 
 
@@ -72,9 +98,9 @@ def render(status: dict, now: dt.datetime, overrides: list[dict]) -> str:
     chains = [c for c in merged.values() if c.get("state") in STYLE]
     shown, folded = chains, {}
     if len(chains) > FOLD_AFTER:
-        shown = sorted((c for c in chains if STYLE[c["state"]][2]), key=lambda c: ORDER.index(c["state"]))
+        shown = sorted((c for c in chains if loud(c, now)), key=lambda c: ORDER.index(c["state"]))
         for c in chains:
-            if not STYLE[c["state"]][2]:
+            if not loud(c, now):
                 folded[c["state"]] = folded.get(c["state"], 0) + 1
     parts = [chain_text(c, now) for c in shown]
     parts += [colour("2", f"+{n} {state}") for state, n in folded.items()]

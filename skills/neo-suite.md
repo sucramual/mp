@@ -47,7 +47,7 @@ flowchart TD
     loop -.-> trace -.-> close
 ```
 
-`matrix` writes one PR brief for each PR in a chain. `perf` hands a proven change on only after you confirm, and its ticket carries the hand-off. The pre-PR review runs no reviewer when an existing check covers the diff, and one open review for new check code. `neo` publishes with `open-pr --no-review`. The PR watcher is `review-pr`'s `scripts/watch-pr.sh`, one for each open PR, and a parked PR keeps its watcher. Under a merge grant, `/matrix` queues the pinned merge.
+`matrix` writes one PR brief for each PR in a chain. `perf` hands a proven change on only after you confirm, and its ticket carries the hand-off. The pre-PR review runs no reviewer when an existing check covers the diff, and one open review for new check code. `neo` publishes with `open-pr --no-review`. The PR watcher is `review-pr`'s `scripts/watch-pr.sh`, one for each open PR, and a parked PR keeps its watcher. Under `/matrix`, a worker does not stay open for a long wait after its last merge, such as a proof window: it writes a hand-off note and ends, and `/matrix` runs the proof at the date in the note. Under a merge grant, `/matrix` queues the pinned merge.
 
 | Part | Kind | Its job in a run |
 | --- | --- | --- |

@@ -1,4 +1,4 @@
-"""Wait until the /matrix router writes to a worker's outbox, the chain closes, or the wait gets too old.
+"""Wait until the /matrix router writes to a worker's outbox, the chain ends for this worker, or the wait gets too old.
 
 Usage: outbox_watch.py <outbox file> <chain status file> [--interval 30] [--max-age 86400]
 
@@ -6,6 +6,8 @@ A /neo worker runs this with run_in_background, so the harness wakes it when the
 It prints one line and exits 0:
   event: outbox        the outbox file changed
   event: chain-closed  the chain status file says "closed", which /matrix writes after its close comment
+  event: chain-accepted  the chain status file says "accepted", which the worker writes when it hands
+                       off a long wait to /matrix and ends
   event: max-age       the wait ran for --max-age seconds with no event; restart it if work remains
 "merged" does not end the wait, because one chain can hold several PRs. A missing or half-written
 file counts as "no change", so a worker that starts before the router writes never stops early.
@@ -27,11 +29,14 @@ def digest(path: Path) -> str:
         return ""
 
 
-def closed(path: Path) -> bool:
+ENDS = {"closed": "chain-closed", "accepted": "chain-accepted"}  # chain state: the event that ends the watch
+
+
+def ended(path: Path) -> str | None:
     try:
-        return json.loads(path.read_text()).get("state") == "closed"
-    except (OSError, ValueError, AttributeError):
-        return False
+        return ENDS.get(json.loads(path.read_text()).get("state"))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
 
 
 def main() -> int:
@@ -45,8 +50,8 @@ def main() -> int:
     start = time.monotonic()
     seen = digest(args.outbox)
     while True:
-        if closed(args.status):
-            event = "chain-closed"
+        event = ended(args.status)
+        if event:
             break
         if digest(args.outbox) != seen:
             event = "outbox"

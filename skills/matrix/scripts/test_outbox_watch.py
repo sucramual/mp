@@ -59,6 +59,18 @@ def test_exits_when_the_chain_is_closed(tmp_path: Path) -> None:
     assert finish(proc) == (0, "event: chain-closed")
 
 
+def test_exits_when_the_worker_hands_off_a_long_wait(tmp_path: Path) -> None:
+    # Bug caught: a worker that handed off a long wait and ended leaves its watch running until the
+    # router closes the chain, which was about 57 hours in the run of 2026-12-07.
+    outbox, status = tmp_path / "CH-1.md", tmp_path / "CH-1.json"
+    outbox.write_text("")
+    write_state(status, "merged")
+    proc = start(outbox, status)
+    assert still_running(proc)
+    write_state(status, "accepted")
+    assert finish(proc) == (0, "event: chain-accepted")
+
+
 def test_keeps_waiting_when_a_pr_merges(tmp_path: Path) -> None:
     # A chain can hold several PRs, so merged is not the end of the chain.
     outbox, status = tmp_path / "CH-1.md", tmp_path / "CH-1.json"

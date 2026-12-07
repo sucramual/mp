@@ -28,7 +28,7 @@ To hand off a long wait:
 1. Run each check that can pass now, and tick those items as Close step 4 says.
 2. Do Close steps 1 and 2 for your own sessions. End each open `agent-trace` span, and open no span for the long wait.
 3. Write the hand-off note to the path that the PR brief names, in the format below. A new session with no other context must be able to run the proof from it.
-4. Stop your heartbeat and each PR watcher. Keep the outbox watch until step 6, so an answer from `/matrix` still wakes you.
+4. Stop your heartbeat, each PR watcher, and each interim check that you scheduled: a read before `Earliest` proves nothing. Keep the outbox watch until step 6, so an answer from `/matrix` still wakes you.
 5. Send `/matrix` the path of the note and your close draft for the items that you ticked.
 6. When `/matrix` confirms the note, run `python3 <matrix skill dir>/scripts/handoff.py accept <note> <chain status file> --wake-at <the Earliest time of the note> --note "<few words>"`. It writes the state `accepted` with `wake_at` and `handoff`, and it refuses a time with no zone. Never write `accepted` by hand. This is your last write, and it ends the outbox watch with `event: chain-accepted`. Never start the watch again after that event.
 7. End the turn and start no wait. `/matrix` closes your session.
@@ -42,8 +42,9 @@ Never run `accept` before `/matrix` confirms the note: no worker is open after t
 
 ## Event
 - Waits for: <the event, and what starts it>
-- Earliest: <UTC ISO time>
+- Earliest: <UTC ISO time at which the command can first give a final answer>
 - Command: <the exact read-only command or query>
+- Runs with: <the tool, the login, and the project or dataset that the command needs>
 - Pass when: <the condition on its output>
 - On fail: <what the next worker does first>
 
@@ -58,6 +59,8 @@ Never run `accept` before `/matrix` confirms the note: no worker is open after t
 ```
 
 - Give the command in full, with each ID and time bound filled in. `/matrix` runs it as written. Put it on the `Command:` line, or in a code block under that line.
+- `Earliest` is the first time at which the command can give a final answer, not the end of the proof window. Data often lands late: a row for a long run exists only when that run ends. Add the longest such delay that the baseline shows, and say in Traps how you measured it. A read before that time can pass falsely.
 - Give `Earliest` as a UTC ISO time with its zone, such as `2026-12-09T08:45:00Z`, and pass the same time to `--wake-at`.
+- In `Runs with`, name what `/matrix` needs to run the command, such as a connector tool and its project ID. Test the command with that tool before you write the note.
 - Write only a read-only command. A check that changes state stays with a worker.
 - Put no secret in the note.

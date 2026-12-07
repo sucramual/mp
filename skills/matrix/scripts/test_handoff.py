@@ -97,7 +97,7 @@ def test_accept_refuses_a_missing_note_and_a_status_file_without_a_chain_id(tmp_
 
 def accepted(folder: Path, chain_id: str, wake_at: str) -> Path:
     """Hand off one chain as a worker does, and return the path of its note."""
-    notes = folder.parent / "notes"
+    notes = folder / "handoff"  # the real layout: the notes are in a folder next to the chain status files
     notes.mkdir(exist_ok=True)
     note = notes / f"{chain_id}.md"
     note.write_text(NOTE + f"- Command: read-only query for {chain_id}\n")

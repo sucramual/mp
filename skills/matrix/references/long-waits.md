@@ -8,7 +8,7 @@ A long wait is a production rollout, a proof window, or a dated check, after the
 
 ## Hand-off
 
-1. Read the note while the worker is still open. No script checks its content. Check that a session with no other context can run the proof from it: the event, its earliest time, the full read-only command, the pass condition, and the first step on a fail. Send each gap back to the worker.
+1. Read the note while the worker is still open. No script checks its content. Check that a session with no other context can run the proof from it: the event, its earliest time, the full read-only command, what the command runs with, the pass condition, and the first step on a fail. `Earliest` is the first time at which the command can give a final answer. It is often later than the end of the proof window, because data lands late, so ask the worker how it measured the delay. Check that you have the tool and the login that the note names. Send each gap back to the worker. You may add a line under Traps yourself, and nothing else.
 2. When the note is complete, tell the worker so. The worker then runs `handoff.py accept`, which writes `accepted`, `wake_at`, and `handoff` to its chain status file, and ends its turn. Run `python3 <skill dir>/scripts/handoff.py due <chain status folder>` and check that it lists the chain as `waiting` or `due`, with a `wake_at` that equals the `Earliest` time of the note.
 3. Close the worker's session: in a Rex terminal, `rex block close "<name>" -s <session ID>`; in the desktop app, archive it. Confirm by its name that no worker runs.
 4. Write the chain, the note path, and `wake_at` in the plan file. Set one one-shot wake at `wake_at`, such as `CronCreate` with `recurring: false`.
@@ -24,5 +24,8 @@ At the `wake_at` of a `due` chain or later, read its hand-off note. Check that i
 - **Pass:** tick the item, with the command and its output as `live` evidence. The [audit](close.md#audit) gives the tick a second reader.
 - **The event has not happened yet:** change only the `Earliest` line of the note to the new time. Run `python3 <skill dir>/scripts/handoff.py accept <note> <chain status file> --wake-at <new time>`, set the next one-shot wake, and write the new time in the plan file.
 - **Fail, or the command does not run as written:** do not fix it. Start a fresh worker for the chain, with its PR brief and the path of the note. That worker writes `running`.
+- **Fail that a worker cannot fix,** such as a pass condition that the data cannot meet, or a choice to close with an item unproven: start no worker. Write `needs_you` to the chain status file, and put the output and your default in the [decision queue](../SKILL.md#decision-queue).
 
-Never change the command or the pass condition to get a pass. A note that is wrong is a fail.
+Never change the command or the pass condition to get a pass. A note that is wrong is a fail. After `accept`, change only the `Earliest` line of a note, and run `accept` again at once: each other edit makes the chain `invalid`. Write a new trap in the plan file, not in the note.
+
+A read before `wake_at` is allowed, for example when Marcus asks for one. It is never the proof: tick nothing from it, and say that it is not the final read.

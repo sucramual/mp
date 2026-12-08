@@ -1034,3 +1034,79 @@ def test_default_output_carries_the_chart_in_utc(env: dict[str, str]) -> None:
     assert "12:00Z" in axis
     assert lines.index(axis) < lines.index("SESSIONS")
     assert "Reconcile:" in out.splitlines()
+
+
+def two_rounds() -> list[dict[str, Any]]:
+    """Two sessions that work on RUN-1 one after the other, and use the same span ids `red` and `verify`."""
+    ok, phase = {"agent_trace.status": "ok"}, {"agent_trace.kind": "phase"}
+    return [
+        agent("red", "start", at(9, 0), name="Red", **phase),
+        agent("red", "end", at(9, 10), **ok),
+        agent("verify", "start", at(9, 20), name="Verify", **phase),
+        agent("verify", "end", at(9, 25), **ok),
+        agent("red", "start", at(11, 0), session=S2, name="Red", **phase),
+        agent("fix", "start", at(11, 1), session=S2, name="Fix", **phase, **{"agent_trace.parent": "red"}),
+        agent("fix", "end", at(11, 3), session=S2, **ok),
+        agent("red", "end", at(11, 5), session=S2, **ok),
+        agent("verify", "start", at(11, 10), session=S2, name="Verify", **phase),
+        agent("verify", "end", at(11, 50), session=S2, **{"agent_trace.status": "parked"}),
+    ]
+
+
+def test_two_sessions_that_reuse_a_span_id_give_two_spans(env: dict[str, str]) -> None:
+    # Bug (agent run, 2026-12-07): two rounds of one work ID used the span ids `red` and `verify`. `show` paired
+    # the first start with the last end by id alone, and printed "red run 94h10m" for spans that took minutes.
+    # A router posts these durations in its close comment.
+    write_store(state_of(env), two_rounds())
+    code, out, err = gantt(env, "--work", "RUN-1", "--offline")
+    assert code == 0, err
+    got = [(r["name"], r["dur"], r["status"]) for r in rows(out)]
+    assert got[1:] == [
+        ("  Red", "10m", "ok"),
+        ("  Verify", "5m", "ok"),
+        ("  Red", "5m", "ok"),
+        ("    Fix", "2m", "ok"),
+        ("  Verify", "40m", "parked"),
+    ]
+
+
+def test_two_spans_with_one_id_keep_distinct_span_ids_in_the_joined_trace(env: dict[str, str]) -> None:
+    # Bug a careless fix makes: both `red` spans keep the span id that their id gives, so the joined trace holds
+    # one span id twice, and a child of the second round hangs under the first.
+    write_store(state_of(env), two_rounds())
+    with recorder(collect_header=False) as jaeger:
+        code, _, err = show(env, "--work", "RUN-1", "--offline", "--jaeger", jaeger.url)
+    assert code == 0, err
+    spans = jaeger.spans()
+    assert len(spans) == 6, "the run span and five agent spans"
+    assert len({s["spanId"] for s in spans}) == 6
+    reds = sorted((s for s in spans if s["name"] == "Red"), key=lambda s: int(s["startTimeUnixNano"]))
+    assert len(reds) == 2
+    assert reds[0]["spanId"] == sid("RUN-1", "red"), "the first span keeps the id that `span start` sent"
+    [fix] = [s for s in spans if s["name"] == "Fix"]
+    assert fix["parentSpanId"] == reds[1]["spanId"]
+
+
+def test_a_child_span_finds_a_parent_that_another_session_started(env: dict[str, str]) -> None:
+    # Bug a careless fix makes: a parent lookup by session only puts a worker's span at the top level when
+    # the parent span belongs to another session of the same work ID.
+    records = [
+        agent("impl", "start", at(9, 0), name="Implement", **{"agent_trace.kind": "phase"}),
+        agent(
+            "sub",
+            "start",
+            at(9, 5),
+            session=S2,
+            name="Sub task",
+            **{"agent_trace.kind": "phase", "agent_trace.parent": "impl"},
+        ),
+        agent("sub", "end", at(9, 15), session=S2, **{"agent_trace.status": "ok"}),
+        agent("impl", "end", at(9, 30), **{"agent_trace.status": "ok"}),
+    ]
+    write_store(state_of(env), records)
+    code, out, err = gantt(env, "--work", "RUN-1", "--offline")
+    assert code == 0, err
+    assert [(r["name"], r["dur"], r["status"]) for r in rows(out)][1:] == [
+        ("  Implement", "30m", "ok"),
+        ("    Sub task", "10m", "ok"),
+    ]

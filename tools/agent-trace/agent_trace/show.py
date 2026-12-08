@@ -31,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -237,14 +238,19 @@ class SessionData:
 
 
 def merge_agent_spans(records: list[dict[str, Any]]) -> list[AgentSpan]:
-    starts: dict[tuple[str, str], dict[str, Any]] = {}
-    ends: dict[tuple[str, str], dict[str, Any]] = {}
+    """Pair each span end with the span start of the same scope, session, and id.
+
+    The session is part of the key because two sessions of one work ID often use the same id, such as `red`.
+    A pair by id alone joins the first start to the last end, across sessions that ran days apart.
+    """
+    starts: dict[tuple[str, str, str], dict[str, Any]] = {}
+    ends: dict[tuple[str, str, str], dict[str, Any]] = {}
     for record in sorted(records, key=time_of):
         attrs = attrs_of(record)
         phase, ident = attrs.get("agent_trace.phase"), attrs.get("agent_trace.id")
         if record.get("type") != "span" or phase not in ("start", "end") or not isinstance(ident, str):
             continue
-        key = (str(attrs.get("agent_trace.scope") or ""), ident)
+        key = (str(attrs.get("agent_trace.scope") or ""), session_of(record) or "", ident)
         if phase == "start":
             starts.setdefault(key, record)
         else:
@@ -261,9 +267,9 @@ def merge_agent_spans(records: list[dict[str, Any]]) -> list[AgentSpan]:
         spans.append(
             AgentSpan(
                 scope=key[0],
-                ident=key[1],
-                span_id=str(first.get("spanId") or otlp.span_id_for(*key)),
-                name=str(start.get("name") if start else key[1]),
+                ident=key[2],
+                span_id=str(first.get("spanId") or otlp.span_id_for(key[0], key[2])),
+                name=str(start.get("name") if start else key[2]),
                 kind=str(start_attrs.get("agent_trace.kind") or ""),
                 parent=start_attrs.get("agent_trace.parent"),
                 start=time_of(first),
@@ -276,11 +282,32 @@ def merge_agent_spans(records: list[dict[str, Any]]) -> list[AgentSpan]:
         )
     spans.sort(key=lambda span: span.start)
     seen: set[tuple[str, str | None, str]] = set()
+    span_ids: set[str] = set()
     for span in spans:
         key = (span.name, span.parent, span.scope)
         span.retry = key in seen
         seen.add(key)
+        # `span start` derives the span id from the scope and the id, so a later session that uses the id again
+        # sends the same span id. The first span keeps it, and each later one gets an id from its session too.
+        if span.span_id in span_ids:
+            span.span_id = otlp.span_id_for(span.scope, f"{span.session or ''}\0{span.ident}")
+        span_ids.add(span.span_id)
     return spans
+
+
+def parent_finder(spans: list[AgentSpan]) -> Callable[[AgentSpan], AgentSpan | None]:
+    """Return a lookup of a span's parent: the span with the parent id in its own session, else in another one."""
+    own = {(span.scope, span.session, span.ident): span for span in spans}
+    other: dict[tuple[str, str], AgentSpan] = {}
+    for span in spans:
+        other.setdefault((span.scope, span.ident), span)
+
+    def find(span: AgentSpan) -> AgentSpan | None:
+        if not span.parent:
+            return None
+        return own.get((span.scope, span.session, span.parent)) or other.get((span.scope, span.parent))
+
+    return find
 
 
 def tool_label(attrs: dict[str, Any]) -> str:
@@ -802,7 +829,7 @@ def jaeger_request(
 ) -> tuple[dict[str, Any], int, str]:
     trace = otlp.trace_id_for(scope)
     root_id = otlp.span_id_for(scope, "run")
-    by_ident = {(span.scope, span.ident): span for span in agent_spans}
+    parent_of = parent_finder(agent_spans)
     spans: list[dict[str, Any]] = [
         {
             "type": "span",
@@ -819,7 +846,7 @@ def jaeger_request(
         }
     ]
     for span in agent_spans:
-        parent = by_ident.get((span.scope, span.parent)) if span.parent else None
+        parent = parent_of(span)
         attrs = scrub(span.attrs)
         if span.end is None:
             attrs["agent_trace.open"] = True
@@ -895,9 +922,9 @@ def gantt_lines(
         return span.start, max(span.start, span.end if span.end is not None else t1)
 
     rows: list[Row] = []
-    by_ident = {(span.scope, span.ident): span for span in spans}
+    parent_of = parent_finder(spans)
     for span in spans:
-        parent = by_ident.get((span.scope, span.parent)) if span.parent else None
+        parent = parent_of(span)
         if parent is not None and parent is not span and span not in parent.children:
             parent.children.append(span)
     child_ids = {id(child) for span in spans for child in span.children}

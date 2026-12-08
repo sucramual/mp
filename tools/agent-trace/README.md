@@ -11,7 +11,7 @@ It runs on Python 3.9 or newer (the macOS system `python3`) with only the standa
 | `agent-trace collect [--port 4318] [--host 127.0.0.1] [--dir D] [--forward URL]` | Runs the local OTLP/HTTP receiver (JSON only, gzip allowed). Keeps `claude-code`, `agent-trace`, and `codex*` records, with a small Codex allowlist, and appends them to `spans/<UTC day>.jsonl`. Protobuf gets 415. Every answer has the header `X-Agent-Trace: collect`. `--dir` is the spans directory. |
 | `agent-trace collect --ensure` | Exits 0 when a collect answers `/health` on the port. Otherwise it starts a detached collect (output to `collect.log`) and waits up to 3 s. |
 | `agent-trace span start --id ID --name TEXT --kind phase\|pr\|wait\|infra\|check [--parent ID] [--work W]` | Marks the start of an agent span. |
-| `agent-trace span end --id ID --status ok\|error\|parked [--note TEXT] [--work W]` | Marks its end. `show` joins start and end by id. |
+| `agent-trace span end --id ID --status ok\|error\|parked [--note TEXT] [--work W]` | Marks its end. `show` joins start and end by session and id, so end a span in the session that started it. |
 | `agent-trace note friction --category permission\|doc\|flaky\|workaround\|missing-tool --what TEXT --fix TEXT [--ref REF]` | Records friction. |
 | `agent-trace note none --ref REF [--ref REF ...]` | Answers anomalies from `show` with "no friction". |
 | `agent-trace hook` | PostToolUse hook. Records `gh pr create` and `gh pr merge` (PR URL and head SHA). Exits 0 and prints nothing, also on odd input. If the tool cannot start (for example an import fails), it prints one line on stderr and exits 1, which is non-blocking for a hook, so the failure is visible. |

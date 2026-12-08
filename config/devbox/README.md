@@ -22,7 +22,7 @@ These files make the dotfiles work on the work devbox. The devbox is a headless 
 | --- | --- | --- |
 | `~/.config/devbox/bootstrap.d/20-dotfiles` | `config/devbox/bootstrap.d/20-dotfiles` | Bootstrap step that clones the repository and the work overlay, and installs |
 | `~/.config/devbox/bootstrap.d/30-verify-browser` | `config/devbox/bootstrap.d/30-verify-browser` | Bootstrap step that runs `verify-browser install` |
-| `~/.config/devbox/on-start` | `config/devbox/on-start` | Starts the `dotfiles-sync` tmux session, and `verify-browser` when its Chrome is installed, on each devbox start |
+| `~/.config/devbox/on-start` | `config/devbox/on-start` | Starts the `dotfiles-sync` tmux session, `verify-browser` when its Chrome is installed, and the Rex server when `rex` is installed, on each devbox start |
 | `~/bin/verify-browser` | `config/devbox/verify-browser/verify-browser` | The verify-browser command |
 
 The installer also adds one line at the top of `~/.bashrc` that puts `~/.local/bin` on `PATH`. See [Remote access](#remote-access).

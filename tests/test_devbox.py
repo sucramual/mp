@@ -319,6 +319,38 @@ def test_on_start_without_tmux_does_not_fail(isolated_env: IsolatedEnv, fake_exe
     assert result.returncode == 0, result.stderr
 
 
+# Protects: on-start starts the Rex server on each devbox start, and only when none runs.
+# Bug caught: after a devbox stop, nothing starts the Rex server again, so `rex -S devbox` on the laptop fails
+# until someone runs `rex server start` by hand. The devbox has no systemd, so `rex server install` cannot do it.
+def test_on_start_starts_the_rex_server_once(
+    isolated_env: IsolatedEnv, fake_exe: FakeExe, run_tool: RunTool, home: Path
+):
+    fake_exe("tmux", FAKE_TMUX)
+
+    first = run_tool([ON_START], cwd=isolated_env.root)
+    second = run_tool([ON_START], cwd=isolated_env.root)
+
+    assert first.returncode == second.returncode == 0, first.stderr + second.stderr
+    starts = [line for line in lines(home / "rex.log") if line.startswith("server start")]
+    assert len(starts) == 1, "the second run should find the running server and start nothing"
+
+
+# Protects: a devbox without rex still gets the sync loop from on-start.
+# Bug caught: the Rex step fails on-start when the rex command is missing, so the dotfiles sync never starts.
+def test_on_start_without_rex_still_starts_the_sync_session(
+    isolated_env: IsolatedEnv, fake_exe: FakeExe, run_tool: RunTool, home: Path
+):
+    fake_exe("tmux", FAKE_TMUX)
+    (isolated_env.bin / "rex").unlink()
+    path = os.pathsep.join(p for p in isolated_env.env["PATH"].split(os.pathsep) if not (Path(p) / "rex").exists())
+
+    result = run_tool([ON_START], cwd=isolated_env.root, env={**isolated_env.env, "PATH": path})
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (home / "rex.log").exists(), "no rex command exists, so nothing calls it"
+    assert any("-s dotfiles-sync" in line for line in lines(home / "tmux.log")), "the sync loop still starts"
+
+
 # --- install_devbox.sh ------------------------------------------------------------------------------------------
 
 
@@ -366,7 +398,7 @@ def snapshot(home: Path) -> dict[str, str]:
     result: dict[str, str] = {}
     for path in sorted(home.rglob("*")):
         key = str(path.relative_to(home))
-        if "tmux" in key:
+        if "tmux" in key or key in ("rex.log", "rex.running"):  # the state and call logs of the fakes
             continue
         result[key] = os.readlink(path) if path.is_symlink() else ("dir" if path.is_dir() else path.read_text())
     return result
@@ -393,6 +425,8 @@ def test_install_devbox_rerun_changes_nothing(devbox: Devbox):
     assert result.returncode == 0, result.stdout + result.stderr
     assert snapshot(devbox.home) == before, "a second run should change no file or link"
     assert len(devbox.tmux_new_sessions()) == 1, "a second run should not start a second session"
+    rex_starts = [line for line in lines(devbox.home / "rex.log") if line.startswith("server start")]
+    assert len(rex_starts) == 1, "a second run should not start a second Rex server"
 
 
 # The stock Ubuntu ~/.bashrc returns early in a non-interactive shell, such as `ssh devbox <cmd>` or a herdr pane.

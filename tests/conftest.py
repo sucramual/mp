@@ -38,6 +38,15 @@ FAKE_RO = """printf '%s\\n' "$*" >>"$HOME/ro.log"
 exit 0
 """
 
+# The default fake rex logs each call to $HOME/rex.log, so no test starts a real Rex server from PATH.
+# It has state: `server status` succeeds only after `server start` ran.
+FAKE_REX = """printf '%s\\n' "$*" >>"$HOME/rex.log"
+case "$1 $2" in
+  "server status") [ -e "$HOME/rex.running" ] ;;
+  "server start") touch "$HOME/rex.running" ;;
+esac
+"""
+
 
 @dataclass
 class IsolatedEnv:
@@ -73,8 +82,8 @@ def repo_root() -> Path:
 def isolated_env(tmp_path: Path) -> IsolatedEnv:
     """Temp HOME and global Git config (test identity, defaultBranch=main, no user hooks), plus a fakes dir on PATH.
 
-    The fakes dir starts with a fake ``launchctl`` (see ``FAKE_LAUNCHCTL``), a fake ``uv`` (see ``FAKE_UV``), and a
-    fake ``ro`` (see ``FAKE_RO``).
+    The fakes dir starts with a fake ``launchctl`` (see ``FAKE_LAUNCHCTL``), a fake ``uv`` (see ``FAKE_UV``), a
+    fake ``ro`` (see ``FAKE_RO``), and a fake ``rex`` (see ``FAKE_REX``).
 
     ``root`` is tmp_path with symlinks resolved (macOS /var -> /private/var), so it matches paths that
     tools and ``pwd -P`` report.
@@ -97,6 +106,10 @@ def isolated_env(tmp_path: Path) -> IsolatedEnv:
     ro = bin_dir / "ro"
     ro.write_text(FAKE_HEADER + FAKE_RO)
     ro.chmod(0o755)
+    # A fake rex, so no test starts a real Rex server from PATH.
+    rex = bin_dir / "rex"
+    rex.write_text(FAKE_HEADER + FAKE_REX)
+    rex.chmod(0o755)
     gitconfig = root / "gitconfig"
     gitconfig.write_text("[user]\n  email = test@example.com\n  name = Test\n[init]\n  defaultBranch = main\n")
     env = {

@@ -16,8 +16,9 @@
 # A mergeable UNKNOWN read, which GitHub gives while it recomputes after the base moves, counts as no
 # change: the watcher keeps the last known mergeable and ready values until GitHub decides.
 #
-# A required context that has no run yet counts as pending, so checks-passed waits for every context that
-# branch protection requires, not only for the runs that exist so far.
+# A required context that has no run yet counts as pending, so checks-passed and ready wait for every context
+# that the base branch requires, not only for the runs that exist so far. The required contexts come from the
+# branch protection rule and from the rulesets of the base branch, which the watcher reads once at its start.
 #
 # It ignores comments from the bots in IGNORED_AUTHORS, whose status comments never need action, CodeRabbit
 # status issue comments (progress, rate limit, walkthrough; its findings arrive as reviews or inline comments,
@@ -29,8 +30,10 @@
 # the start of each run, so the agent's own push does not wake it. With no record, the first read reports
 # the PR conditions that it finds, and takes the current comments, reviews, and reactions as seen.
 #
-# A failed read exits 1, so the agent reads again and stops on the failure. The script lives in a file
-# because Claude Code's worktree guard refuses an inline loop in a worktree-isolated agent.
+# A read that fails runs again up to 3 times, after 5, 10, and 20 seconds (WATCH_PR_RETRY_SECONDS sets the
+# first wait), because one GitHub request in a long wait often times out. A read that still fails exits 1, so
+# the agent reads again and stops on the failure. The script lives in a file because Claude Code's worktree
+# guard refuses an inline loop in a worktree-isolated agent.
 set -uo pipefail
 
 usage() {
@@ -83,6 +86,7 @@ QUERY='query($owner: String!, $name: String!, $pr: Int!) {
 }'
 
 # One line for each field, then one `check <head> <bucket> <name>` line for each required check.
+# conditions() sets $ruleset, the list from ruleset_contexts().
 CONDITIONS_JQ='.data.repository.pullRequest as $p
 | [ $p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? | select(.isRequired)
     | { name: (.name // .context),
@@ -92,7 +96,8 @@ CONDITIONS_JQ='.data.repository.pullRequest as $p
                  elif .state == "SUCCESS" then "pass"
                  elif (.state | IN("PENDING", "EXPECTED")) then "pending" else "fail" end) } ] as $seen
 | [ $p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes[]? | (.name // .context) ] as $names
-| [ ($p.baseRef.branchProtectionRule.requiredStatusCheckContexts // [])[] | select(. as $n | $names | index($n) | not)
+| [ (($p.baseRef.branchProtectionRule.requiredStatusCheckContexts // []) + $ruleset | unique)[]
+    | select(. as $n | $names | index($n) | not)
     | { name: ., bucket: "pending" } ] as $missing
 | ($seen + $missing) as $checks
 | "state \($p.state)",
@@ -105,8 +110,41 @@ CONDITIONS_JQ='.data.repository.pullRequest as $p
              else "no" end)",
   ($checks[] | "check \($p.headRefOid) \(.bucket) \(.name)")'
 
+# Runs a read, and runs it again after a failure, up to 4 times. Prints the output of the successful run only,
+# so a read of several requests that fails part way leaves no half answer.
+retry() {
+  local attempt out wait=${WATCH_PR_RETRY_SECONDS:-5}
+  for attempt in 1 2 3 4; do
+    if out=$("$@"); then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    [ "$attempt" -lt 4 ] && sleep "$wait"
+    wait=$((wait * 2))
+  done
+  return 1
+}
+
+# Prints a JSON list of the check contexts that the rulesets of the base branch require. Branch protection
+# does not list them, and the rollup lists only the runs that exist.
+ruleset_contexts() {
+  local base out
+  base=$(gh api "repos/$repo/pulls/$pr" --jq .base.ref) || return 1
+  if out=$(gh api "repos/$repo/rules/branches/$base" \
+    --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | @json' 2>&1); then
+    printf '%s\n' "$out"
+  elif printf '%s' "$out" | grep -q 'to enable this feature'; then
+    # A private repository on a plan without rulesets answers 403. It has no ruleset.
+    echo '[]'
+  else
+    printf '%s\n' "$out" >&2
+    return 1
+  fi
+}
+
 conditions() {
-  gh api graphql -f query="$QUERY" -F owner="${repo%%/*}" -F name="${repo#*/}" -F pr="$pr" --jq "$CONDITIONS_JQ"
+  gh api graphql -f query="$QUERY" -F owner="${repo%%/*}" -F name="${repo#*/}" -F pr="$pr" \
+    --jq "$ruleset_contexts as \$ruleset | $CONDITIONS_JQ"
 }
 
 activity() {
@@ -192,11 +230,12 @@ read_failed() {
   exit 1
 }
 
-me=$(gh api user --jq .login) || read_failed
+me=$(retry gh api user --jq .login) || read_failed
+ruleset_contexts=$(retry ruleset_contexts) || read_failed
 before=$(cat "$state_file" 2>/dev/null || true)
-now=$(conditions) || read_failed
+now=$(retry conditions) || read_failed
 now=$(settle "$before" "$now")
-activity_now=$(activity) || read_failed
+activity_now=$(retry activity) || read_failed
 start_head=$(field "$now" head)
 activity_before=$(printf '%s\n' "$before" | grep -E '^(comment|review|reaction) ' || true)
 if [ -z "$before" ]; then
@@ -219,9 +258,9 @@ deadline=""
 while sleep "${WATCH_PR_POLL_SECONDS:-30}"; do
   before=$now
   activity_before=$activity_now
-  now=$(conditions) || read_failed
+  now=$(retry conditions) || read_failed
   now=$(settle "$before" "$now")
-  activity_now=$(activity) || read_failed
+  activity_now=$(retry activity) || read_failed
   events=$(
     condition_events "$before" "$now"
     activity_events "$activity_before" "$activity_now"

@@ -28,7 +28,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-PORTABLE_KEYS = ("env", "effortLevel", "autoCompactWindow", "enabledPlugins", "extraKnownMarketplaces")
+PORTABLE_KEYS = (
+    "env",
+    "effortLevel",
+    "autoCompactWindow",
+    "autoCompactEnabled",
+    "enabledPlugins",
+    "extraKnownMarketplaces",
+)
 # Each template key is in PORTABLE_KEYS or here; tests/test_cloud_bootstrap.py fails on a key in neither.
 # model: a laptop model alias. statusLine: a laptop script. theme: the app picks its own.
 # attribution: the cloud harness sets its own commit trailers. skipDangerousModePermissionPrompt: a safety prompt.

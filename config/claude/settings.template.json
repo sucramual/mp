@@ -13,6 +13,7 @@
   "model": "claude-fable-5[1m]",
   "effortLevel": "xhigh",
   "autoCompactWindow": 400000,
+  "autoCompactEnabled": true,
   "theme": "auto",
   "statusLine": {
     "type": "command",

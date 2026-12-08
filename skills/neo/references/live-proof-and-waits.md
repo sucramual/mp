@@ -59,7 +59,7 @@ Never run `accept` before `/matrix` confirms the note: no worker is open after t
 ```
 
 - Give the command in full, with each ID and time bound filled in. `/matrix` runs it as written. Put it on the `Command:` line, or in a code block under that line.
-- `Earliest` is the first time at which the command can give a final answer, not the end of the proof window. Data often lands late: a row for a long run exists only when that run ends. Add the longest such delay that the baseline shows, and say in Traps how you measured it. A read before that time can pass falsely.
+- `Earliest` is the first time at which the command can give a final answer, not the end of the proof window. Data often lands late: a row for a long run exists only when that run ends. Add the longest such delay that the baseline shows, and say in Traps how you measured it. When no baseline exists, write `delay not measured` in Traps. A read before that time can pass falsely.
 - Give `Earliest` as a UTC ISO time with its zone, such as `2026-12-09T08:45:00Z`, and pass the same time to `--wake-at`.
 - In `Runs with`, name what `/matrix` needs to run the command, such as a connector tool and its project ID. Test the command with that tool before you write the note.
 - Write only a read-only command. A check that changes state stays with a worker.

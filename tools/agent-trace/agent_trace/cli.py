@@ -15,6 +15,9 @@ def build_parser() -> argparse.ArgumentParser:
         prog="agent-trace", description="Record agent run spans and show a joined timeline."
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    from agent_trace.emit import TEXT_LIMIT
+
+    text = f"one line, at most {TEXT_LIMIT} characters"
 
     collect = commands.add_parser("collect", help="run the local OTLP/HTTP JSON receiver")
     collect.add_argument("--port", type=int, default=4318)
@@ -35,22 +38,24 @@ def build_parser() -> argparse.ArgumentParser:
     span_commands = span.add_subparsers(dest="action", required=True)
     start = span_commands.add_parser("start")
     start.add_argument("--id", required=True)
-    start.add_argument("--name", required=True)
+    start.add_argument("--name", required=True, help=text)
     start.add_argument("--kind", required=True)
     start.add_argument("--parent")
     common(start)
     end = span_commands.add_parser("end")
     end.add_argument("--id", required=True)
     end.add_argument("--status", required=True)
-    end.add_argument("--note")
+    end.add_argument("--note", help=text)
     common(end)
 
     note = commands.add_parser("note", help="record friction, or answer an anomaly with no friction")
     note_commands = note.add_subparsers(dest="action", required=True)
-    friction = note_commands.add_parser("friction")
+    friction = note_commands.add_parser(
+        "friction", description="Record one friction note. Prints `recorded <id>` when the note is stored."
+    )
     friction.add_argument("--category", required=True)
-    friction.add_argument("--what", required=True)
-    friction.add_argument("--fix", required=True)
+    friction.add_argument("--what", required=True, help=f"what happened: {text}")
+    friction.add_argument("--fix", required=True, help=f"the fix that you propose: {text}")
     friction.add_argument("--ref", action="append", default=[])
     common(friction)
     none = note_commands.add_parser("none")

@@ -1,10 +1,12 @@
 """`agent-trace span start|end` and `agent-trace note friction|none`.
 
 Every input is checked first. Any invalid value exits 2 with one line `agent-trace: <message>` on stderr, and
-nothing is sent or written. A valid call builds one zero-length span record, POSTs it as OTLP JSON to
-AGENT_TRACE_ENDPOINT/v1/traces (timeout 1 s), and prints nothing. The POST counts as delivered only when the answer
+nothing is sent or written. A valid call builds one zero-length span record and POSTs it as OTLP JSON to
+AGENT_TRACE_ENDPOINT/v1/traces (timeout 1 s). The POST counts as delivered only when the answer
 is 200 with the X-Agent-Trace header, which tells collect apart from another OTLP receiver such as Jaeger. Otherwise
 the record goes to fallback.jsonl with one stderr warning, and the exit code stays 0.
+`note friction` prints `recorded <span id>` when collect or the fallback file has the note, so a caller that sends
+several notes can tell which ones were stored. The other calls print nothing.
 
 Scope (the namespace of span ids) is the work ID, else the session, else the TRACEPARENT trace id.
 """
@@ -159,13 +161,16 @@ def post_json(url: str, body: dict[str, Any], timeout: float) -> tuple[int, dict
         return response.status, {key.lower(): value for key, value in response.headers.items()}
 
 
-def deliver(records: list[otlp.Record], base: Path, *, quiet: bool = False) -> None:
-    """Send span records to collect, or append them to fallback.jsonl. Never raises for transport errors."""
+def deliver(records: list[otlp.Record], base: Path, *, quiet: bool = False) -> bool:
+    """Send span records to collect, or append them to fallback.jsonl. Never raises for transport errors.
+
+    Returns True when collect or the fallback file has the records.
+    """
     url = endpoint() + "/v1/traces"
     try:
         status, headers = post_json(url, otlp.encode_traces(records), timeout=1.0)
         if status == 200 and "x-agent-trace" in headers:
-            return
+            return True
     except (OSError, ValueError):
         pass
     fallback = base / "fallback.jsonl"
@@ -177,9 +182,10 @@ def deliver(records: list[otlp.Record], base: Path, *, quiet: bool = False) -> N
                 f"agent-trace: collect not reachable at {endpoint()}; could not write {fallback}: {error}",
                 file=sys.stderr,
             )
-        return
+        return False
     if not quiet:
         print(f"agent-trace: collect not reachable at {endpoint()}; wrote {fallback}", file=sys.stderr)
+    return True
 
 
 def build(args: argparse.Namespace, base: Path) -> tuple[list[otlp.Record], Context, str | None]:
@@ -259,5 +265,7 @@ def run(args: argparse.Namespace) -> int:
             store.write_ticket(base, context.session, given)
         except OSError as error:
             print(f"agent-trace: could not bind the ticket to the session: {error}", file=sys.stderr)
-    deliver(records, base)
+    stored = deliver(records, base)
+    if stored and args.command == "note" and args.action == "friction":
+        print(f"recorded {records[0]['spanId']}")
     return 0

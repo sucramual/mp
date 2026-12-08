@@ -37,6 +37,10 @@ def trace_id(scope: str) -> str:
         (["note", "friction", "--category", "doc", "--what", "   ", "--fix", "f"], "--what must not be empty"),
         (["span", "end", "--id", "a", "--status", "ok", "--note", "a\nb"], "--note must not contain a newline"),
         (["span", "start", "--id", "a", "--name", "n" * 301, "--kind", "phase"], "--name must be at most 300"),
+        (
+            ["note", "friction", "--category", "doc", "--what", "w" * 301, "--fix", "f"],
+            "--what must be at most 300 characters (got 301)",
+        ),
         (["note", "none", "--ref", "xyz"], "--ref must match"),
         (["note", "none", "--ref", "tx-dddddddd-fail-0800"], "--ref must match"),
     ],
@@ -341,3 +345,43 @@ def test_fallback_when_endpoint_is_not_collect(isolated_env: IsolatedEnv, tmp_pa
     [record] = read_jsonl(state / "fallback.jsonl")
     assert record["name"] == "agent_trace.note"
     assert record["attrs"]["agent_trace.refs"] == ["0123456789abcdef"]
+
+
+FRICTION = ["note", "friction", "--category", "doc", "--what", "W", "--fix", "F", "--work", "RUN-1"]
+
+
+def test_friction_help_states_the_text_limit(isolated_env: IsolatedEnv, tmp_path: Path) -> None:
+    # Bug (agent run, 2026-12-07): 4 of 8 notes failed for length, because `--help` did not state the limit.
+    result = run(["note", "friction", "--help"], base_env(isolated_env.env, tmp_path / "state", "http://127.0.0.1:9"))
+    assert result.returncode == 0
+    text = " ".join(result.stdout.split())  # argparse wraps a help line at the terminal width
+    for flag in ("--what WHAT", "--fix FIX"):
+        entry = text.split(flag, 2)[2].split(" --")[0]  # the text after the flag in the options list
+        assert "at most 300 characters" in entry, flag
+
+
+def test_a_recorded_friction_note_prints_its_id(isolated_env: IsolatedEnv, tmp_path: Path) -> None:
+    # Bug (agent run, 2026-12-07): a note printed nothing, so a caller that sent 8 notes could not tell which 4
+    # were saved. It sent 2 of the saved notes again.
+    with recorder() as server:
+        result = run(FRICTION, base_env(isolated_env.env, tmp_path / "state", server.url))
+    [span] = server.spans()
+    assert (result.returncode, result.stderr) == (0, "")
+    assert result.stdout == f"recorded {span['spanId']}\n"
+
+
+def test_a_friction_note_in_the_fallback_file_prints_its_id(isolated_env: IsolatedEnv, tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    result = run(FRICTION, base_env(isolated_env.env, state, f"http://127.0.0.1:{closed_port()}"))
+    [record] = read_jsonl(state / "fallback.jsonl")
+    assert result.returncode == 0
+    assert result.stdout == f"recorded {record['spanId']}\n"
+
+
+def test_a_friction_note_that_is_stored_nowhere_prints_no_id(isolated_env: IsolatedEnv, tmp_path: Path) -> None:
+    # Bug a careless fix makes: `recorded` prints before the write, so a note that is lost reads as saved.
+    blocker = tmp_path / "file"
+    blocker.write_text("")
+    result = run(FRICTION, base_env(isolated_env.env, blocker / "state", f"http://127.0.0.1:{closed_port()}"))
+    assert "could not write" in result.stderr
+    assert result.stdout == ""

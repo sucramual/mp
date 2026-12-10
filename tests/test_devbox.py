@@ -476,6 +476,50 @@ def test_install_devbox_creates_bashrc_with_local_bin_when_missing(devbox: Devbo
     assert _non_interactive_finds_local_bin_tool(devbox.home) == str(tool)
 
 
+def _non_interactive_finds(home: Path, command: str) -> str:
+    """Source ~/.bashrc from a non-interactive bash with a bare PATH, then look up a command."""
+    script = f'. "$HOME/.bashrc"; command -v {command}'
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin"}
+    return subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True).stdout.strip()
+
+
+def _home_bin_tool(home: Path) -> Path:
+    """A tool in ~/bin, where install.sh links auth-helper, agent-trace and the other dotfiles tools."""
+    tool = home / "bin/dotfiles-test-tool"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    tool.write_text("#!/bin/sh\n")
+    tool.chmod(0o755)
+    return tool
+
+
+def test_install_devbox_puts_home_bin_on_path_for_non_interactive_shells(devbox: Devbox):
+    devbox.marker.mkdir()
+    (devbox.home / ".bashrc").write_text(STOCK_BASHRC)
+    tool = _home_bin_tool(devbox.home)
+    assert _non_interactive_finds(devbox.home, tool.name) == "", "precondition: the stock bashrc hides ~/bin"
+
+    result = devbox.install()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _non_interactive_finds(devbox.home, tool.name) == str(tool)
+    assert STOCK_BASHRC in (devbox.home / ".bashrc").read_text(), "the existing bashrc content must stay"
+
+
+def test_install_devbox_adds_home_bin_to_a_bashrc_that_an_older_install_wrote(devbox: Devbox):
+    devbox.marker.mkdir()
+    # An install before this change wrote only the ~/.local/bin line.
+    old_line = 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) PATH="$HOME/.local/bin:$PATH" ;; esac\n'
+    (devbox.home / ".bashrc").write_text(old_line + STOCK_BASHRC)
+    tool = _home_bin_tool(devbox.home)
+
+    result = devbox.install()
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _non_interactive_finds(devbox.home, tool.name) == str(tool)
+    bashrc = (devbox.home / ".bashrc").read_text()
+    assert bashrc.count(old_line) == 1, "the ~/.local/bin line must stay, one time"
+
+
 def test_install_devbox_skips_off_a_devbox(devbox: Devbox):
     result = devbox.install()  # the marker directory does not exist
 

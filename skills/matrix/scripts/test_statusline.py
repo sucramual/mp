@@ -240,3 +240,18 @@ def test_an_accepted_chain_without_a_usable_date_is_shown_as_such(tmp_path: Path
     assert result.returncode == 0
     assert "CH-5 ◐ running" in line
     assert line.count(" ◷ accepted · no wake date") == 4
+
+
+def test_same_session_displays_only_current_run(tmp_path: Path) -> None:
+    write_status(tmp_path, [{"id": "CH-1", "state": "running"}])
+    root = tmp_path / "matrix"
+    path = root / "s-1.json"
+    status = json.loads(path.read_text())
+    path.write_text(json.dumps({**status, "run": "new-run"}))
+    for folder, note in (("s-1", "old run"), ("new-run", "current run")):
+        (root / folder).mkdir()
+        (root / folder / "CH-1.json").write_text(
+            json.dumps({"id": "CH-1", "state": "running", "note": note, "updated": status["updated"]})
+        )
+    line = plain(run(tmp_path))
+    assert "current run" in line and "old run" not in line

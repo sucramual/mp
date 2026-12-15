@@ -83,28 +83,37 @@ def accept(note: Path, status: Path, wake_at: str, words: str | None) -> None:
     print(f"accepted {chain_id}: wake_at {when}")
 
 
+def read_status(path: Path, now: dt.datetime, *, include_note: bool = False) -> dict:
+    row: dict[str, object] = {"id": path.stem, "verdict": "invalid", "file": str(path)}
+    try:
+        chain = json.loads(path.read_text())
+        if chain["state"] != "accepted":
+            return {"id": chain["id"], "state": chain["state"]}
+        row["id"] = chain["id"]
+        row.update({key: chain[key] for key in ("wake_at", "handoff") if key in chain})
+        verdict = "due" if wake_time(chain["wake_at"]) <= now else "waiting"
+        note = Path(chain["handoff"]).read_bytes()
+        if hashlib.sha256(note).hexdigest() != chain["handoff_sha256"]:
+            raise ValueError("the note is not the one that was accepted")
+        if include_note:
+            row.update(note=note.decode(), accepted=chain["updated"])
+        row["verdict"] = verdict
+    except OSError as error:
+        row["problem"] = f"cannot read the status file or the hand-off note ({error.strerror})"
+    except (ValueError, KeyError, TypeError) as error:
+        # A file that cannot be read may be an accepted chain, so it is reported and not skipped.
+        row["problem"] = f"no usable wake_at, or the hand-off note has no matching digest ({error!r})"
+    return row
+
+
 def due(folder: Path) -> None:
     if not folder.is_dir():
         raise Refusal(f"{folder}: not a folder, so no chain was checked")
     now = dt.datetime.now(dt.UTC)
     for path in sorted(folder.glob("*.json")):
-        row: dict[str, object] = {"id": path.stem, "verdict": "invalid", "file": str(path)}
-        try:
-            chain = json.loads(path.read_text())
-            if chain["state"] != "accepted":
-                continue
-            row["id"] = chain["id"]
-            row.update({key: chain[key] for key in ("wake_at", "handoff") if key in chain})
-            verdict = "due" if wake_time(chain["wake_at"]) <= now else "waiting"
-            if hashlib.sha256(Path(chain["handoff"]).read_bytes()).hexdigest() != chain["handoff_sha256"]:
-                raise ValueError("the note is not the one that was accepted")
-            row["verdict"] = verdict
-        except OSError as error:
-            row["problem"] = f"cannot read the status file or the hand-off note ({error.strerror})"
-        except (ValueError, KeyError, TypeError) as error:
-            # A file that cannot be read may be an accepted chain, so it is reported and not skipped.
-            row["problem"] = f"no usable wake_at, or the hand-off note has no matching digest ({error!r})"
-        print(json.dumps(row), flush=True)
+        row = read_status(path, now)
+        if "verdict" in row:
+            print(json.dumps(row), flush=True)
 
 
 def main() -> int:

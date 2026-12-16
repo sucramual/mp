@@ -1,6 +1,11 @@
+---
+metrics_version: "v0.1"
+error_categories_version: "v0.1"
+---
+
 # How I measure delegation
 
-**Metrics v0.1 · 17 December 2026** · [Vision](vision.md)
+[Back to the vision](vision.md)
 
 I want to know how often mp delivers a verified outcome without needing me after intake. Faster execution matters less to me than the attention I have to give it.
 
@@ -25,7 +30,7 @@ If mp requests access twice and I grant it once, that can be two escalations and
 
 For example, if eight of ten assignments finish independently, one is blocked and one has an unknown result, the verified rate is 80%. A scheduled check that never started would also appear as a gap.
 
-## Error categories · v0.1
+## Error categories
 
 Classify the obstacle separately from the response. A permission request can succeed without an error. One failure can lead to several requests.
 
@@ -45,7 +50,7 @@ Record `metrics_version` at the start and carry it through the review and final 
 
 Compare like versions. Keep unversioned history separate. To compare across a rule change, score both periods again under one definition and label that analysis separately. Preserve the original results.
 
-Change the metrics version when a counting rule, denominator or evidence requirement changes. Change the error category version independently when classifications change. Retain each version's definitions and record the reason for the change.
+The YAML frontmatter at the top of this file identifies the current versions. Change `metrics_version` when a counting rule, denominator or evidence requirement changes. Change `error_categories_version` when the classification rules change. Retain each version's definitions and record the reason for the change below.
 
 ## Revision history
 

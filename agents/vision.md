@@ -1,12 +1,10 @@
 # What I want to delegate to mp
 
-**Vision v0.1 · 17 December 2026**
-
 I want to leave my desk after agreeing on an outcome and come back to evidence that the work is done. If something blocked it, I want to know what mp tried, what it still owes me and which decision would let it continue.
 
 My scarce resource is attention. An hour-long check that finishes on its own can be more useful than a five-minute check that needs me three times.
 
-## Four levels of responsibility · v0.1
+## Four levels of responsibility
 
 Imagine a documentation site.
 
@@ -31,7 +29,7 @@ I can test that by interrupting the same assignment at each step. A tool exposed
 
 Agree on the outcome, evidence, allowed actions and escalation points at intake. Of all assignments started in a given period, **how many finished with verified results and no further help from me?** Show blocked, unfinished and unknown outcomes separately. Check for scheduled work that never started.
 
-I track human interventions, permission escalations and autonomous recoveries separately. [Metrics v0.1](metrics.md) defines what counts, how to compare results and how to classify errors. Fewer interruptions only help if mp still detects and reports failures.
+I track human interventions, permission escalations and autonomous recoveries separately. The [metric definitions](metrics.md) explain what counts, how to compare results and how to classify errors. Fewer interruptions only help if mp still detects and reports failures.
 
 ## What earns more responsibility?
 
@@ -40,11 +38,3 @@ I assess intent, planning, judgment, execution, authority, identity, accountabil
 Replay a recurring failure with the smallest plausible change. Ask a predictable question at intake. Put a clear rule in code. Consider a separate identity if shared sessions repeatedly interrupt work. Test a specialized model on unseen cases if the same judgment errors persist despite clear instructions and good evidence.
 
 **What can I stop checking myself, and how would I find out if mp missed it?**
-
-## Revision history
-
-The vision changes when the direction changes. The responsibility levels change when the work I delegate at a level changes. Each has its own version. Edits that only clarify wording stay in Git history.
-
-| Date | Version | Why |
-| --- | --- | --- |
-| 17 December 2026 | Vision v0.1 · Levels v0.1 | Set L4 as the long-term direction and make reliable follow-through at L2 the first experiment. |

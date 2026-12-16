@@ -4,6 +4,8 @@ At intake the router or standalone worker selects the adapter for the current ho
 
 Record the provider name and absolute adapter path in the plan or run state. Pass both in every PR brief and hand-off. Workers read that adapter before acting. On resume, check the recorded host and load the same adapter. Stop on a mismatch. Resolve paths from the installed neo skill, never from the target repository.
 
+Under matrix, both adapters use `scripts/recovery.py` from the installed matrix skill. Read its `references/recovery.md`. The router initializes the run before dispatch. Workers run `recover` with the host and original run ID from the brief before work and on resume. Verify the recorded owner against the assignment. Only the router changes reservations. Standalone neo needs no matrix installation.
+
 The adapter supplies these operations for the run.
 
 - **Access** checks repository access and applies only approved session permissions.

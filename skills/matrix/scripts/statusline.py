@@ -2,7 +2,7 @@
 
 Claude Code passes the session JSON on stdin. The /matrix router writes
 `$XDG_STATE_HOME/matrix/<session_id>.json` (default `~/.local/state`), and each worker writes
-its own chain to `$XDG_STATE_HOME/matrix/<session_id>/<chain ID>.json`. A chain file wins over
+its own chain to `$XDG_STATE_HOME/matrix/<run>/<chain ID>.json`. A chain file wins over
 the router's entry for that chain. A chain in the "accepted" state waits for a dated event with no
 worker open: its `wake_at` (a UTC ISO time) says when the router runs the proof, and the line shows the
 chain as overdue after that time. This script never fails: a missing or broken router file
@@ -120,7 +120,10 @@ def main() -> None:
         name = Path(session_id).name
         status = json.loads((folder / f"{name}.json").read_text())
         now = dt.datetime.now(dt.UTC)
-        print(render(status, now, read_chains(folder / name, now)))
+        run = status.get("run", name)  # Older routers used the session ID as the run folder.
+        if not run or run in (".", "..") or Path(run).name != run:
+            return
+        print(render(status, now, read_chains(folder / run, now)))
     except Exception:  # noqa: BLE001 - a status line must never fail
         return
 

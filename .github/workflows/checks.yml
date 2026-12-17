@@ -77,6 +77,12 @@ jobs:
       - run: scripts/check tests
         env:
           DOTFILES_LEAK_TERMS: ${{ secrets.DOTFILES_LEAK_TERMS }}
+      - name: Test the local mp MCP servers with isolated histories
+        working-directory: tools/mp-assignments
+        run: |
+          uv run --no-project --with-requirements requirements.txt python -B -m unittest test_transport
+          cd preview
+          uv run --no-project --with-requirements ../requirements.txt python -B -m unittest discover
           DOTFILES_LEAK_TERMS_OPTIONAL: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '1' || '' }}
 
   leaks:

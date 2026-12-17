@@ -2,7 +2,7 @@
 """auth-helper — check and refresh the logins that an unattended agent run needs.
 
 Usage:
-  auth-helper check [--require P[,P...]] [--horizon DURATION] [--probes SET[,SET...]] [--json]
+  auth-helper check [--require P[,P...]] [--only-required] [--horizon DURATION] [--probes SET[,SET...]] [--json]
       Non-interactive. Report whether each login works now: gh, gcloud (user login), gcloud-adc
       (application-default credentials), spacelift, signadot, and okta. Okta is "manual" on the laptop,
       because the shell cannot see Chrome's session. On a devbox, `verify-browser status --json` reads the
@@ -11,7 +11,7 @@ Usage:
       expiry inside the horizon marks it "expiring", and an unknown expiry adds a warning. --probes runs the
       read-only access probes of the named probe sets from the team config. Exits 0 when every required login
       is ok and every probe passes, 1 otherwise, and 2 on a usage error or a bad team config. Without --require,
-      only gh is required.
+      only gh is required. With --only-required, skip checks for optional providers.
   auth-helper refresh [--horizon DURATION] [PROVIDER...]
       Interactive, for a person at the keyboard. Runs each login flow (all providers when none are
       named), then checks that provider again with check's horizon rule and prints the result. Exits 1
@@ -493,8 +493,12 @@ def check_gh() -> Login:
     rest_login = rest.stdout.strip()
     if rest.code == 0 and rest_login:
         return Login("gh", "ok", account=rest_login)
-    status = "error" if state == "timeout" else "expired"
-    return Login("gh", status, account=account, fix=fix_for("gh"), reason=reason)
+    # A network failure cannot establish an expiry or end an observed login lifetime.
+    if rest.code and re.search(r"\bHTTP 401\b|\bbad credentials\b", rest.stderr, re.IGNORECASE):
+        return Login("gh", "expired", account=account, fix=fix_for("gh"), reason=reason)
+    return Login(
+        "gh", "error", account=account, fix="Check access to api.github.com and run the check again.", reason=reason
+    )
 
 
 def check_gcloud() -> Login:
@@ -979,7 +983,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     required = split_names(args.require, PROVIDERS, "provider") or DEFAULT_REQUIRED
     probes, unconfigured = requested_probes(args.probes)
     horizon = parse_duration(args.horizon) if args.horizon else timedelta(0)
-    logins, probe_results = run_checks(PROVIDERS, probes)
+    logins, probe_results = run_checks(required if args.only_required else PROVIDERS, probes)
     probe_results = unconfigured + probe_results
     # Take the time after the checks: a slow check must not let an expired login pass.
     now = datetime.now(timezone.utc)
@@ -1138,6 +1142,9 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="P[,P...]",
         help=f"providers that must be ok; choose from {', '.join(PROVIDERS)} (default: gh)",
+    )
+    check.add_argument(
+        "--only-required", action="store_true", help="check and report only required providers, plus requested probes"
     )
     check.add_argument(
         "--horizon", metavar="DURATION", help="mark a known or estimated expiry inside this duration, e.g. 8h"

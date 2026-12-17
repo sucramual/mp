@@ -1,7 +1,7 @@
 # Personal Agent Preferences — Marcus
 
-Claude Code (`~/.claude/CLAUDE.md`) and Codex (`~/.codex/AGENTS.md`) load this file globally through symlinks.
-Keep this entry stable and short. Read the contextual guides when their triggers apply.
+Claude Code (`~/.claude/CLAUDE.md`) and Codex (`~/.codex/AGENTS.md`) load this file globally through symlinks. Keep this entry stable and short. Read the contextual guides when their triggers apply.
+When the mp assignment tools are available, follow [Assignment tracking](guides/assignments.md) at intake, handoff and resume.
 The root `AGENTS.md` of the dotfiles repository holds the rules for work in that repository only.
 
 This file is `agents/global.md` in the dotfiles repository. Its links are relative to `agents/`.

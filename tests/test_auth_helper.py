@@ -672,6 +672,35 @@ def test_default_check_requires_only_gh(run: RunTool, fakes: Fakes):
     assert gh["fix"] == GH_FIX
 
 
+# Filtering the report after the checks would still wait for unrelated providers and record their expiries.
+def test_only_required_runs_only_selected_providers(run: RunTool, fakes: Fakes, isolated_env: IsolatedEnv):
+    fakes.mode("gcloud", "expired")
+    default = run("check", "--only-required", "--json", DOTFILES_DEVBOX="1")
+
+    assert default.returncode == 0, default.stderr
+    assert [row["name"] for row in report(default)["providers"]] == ["gh"]
+    assert fakes.calls("gh")
+    assert all(not fakes.calls(name) for name in ("gcloud", "spacectl", "signadot", "verify-browser"))
+    assert not history(isolated_env)
+
+    selected = run("check", "--only-required", "--require", "gcloud,signadot", "--json")
+    data = report(selected)
+    assert selected.returncode == 1 and data["ok"] is False
+    assert {row["name"]: row["status"] for row in data["providers"]} == {"gcloud": "expired", "signadot": "ok"}
+    assert [item["provider"] for item in history(isolated_env)] == ["gcloud"]
+
+
+# A provider filter must still run every requested access check or the run can pass without permission.
+def test_only_required_keeps_requested_access_checks(run: RunTool, fakes: Fakes):
+    fakes.fail("gh-api---hostname", "gh: Forbidden (HTTP 403)")
+    result = run("check", "--only-required", "--probes", "team", "--json")
+    data = report(result)
+    assert result.returncode == 1 and data["ok"] is False
+    assert [row["name"] for row in data["providers"]] == ["gh"]
+    assert provider(data, "gh")["status"] == "ok"
+    assert probe(data, "gh-auth")["status"] == "fail"
+
+
 # Protects: a CLI that is not installed reads as missing, with an install hint, instead of a crash.
 # Bug caught: FileNotFoundError escapes as a traceback, so the /neo skill gets no JSON at all.
 def test_missing_clis_are_reported_missing(run: RunTool, fakes: Fakes):
@@ -1622,6 +1651,23 @@ def test_gh_stays_expired_when_graphql_is_blocked_and_rest_fails(run: RunTool, f
     # The JSON report has no reason field. The table keeps the text from `gh auth status`.
     table = run("check")
     assert "GraphQL is not available" in table.stdout, table.stdout
+
+
+# Recording a network outage as an expiry would shorten future estimates and suggest an unnecessary login.
+def test_gh_rest_network_failure_leaves_expiry_unknown(run: RunTool, fakes: Fakes, isolated_env: IsolatedEnv):
+    refreshed = now_seconds() - timedelta(hours=1)
+    seed_history(isolated_env, ("gh", "refreshed", refreshed))
+    fakes.mode("gh", "graphql-blocked")
+    fakes.fail("gh-api---hostname", "error connecting to api.github.com")
+
+    result = run("check", "--json")
+
+    data = report(result)
+    assert result.returncode == 1 and data["ok"] is False
+    gh = provider(data, "gh")
+    assert gh["status"] == "error" and "api.github.com" in gh["fix"]
+    assert events(isolated_env, "gh") == [("refreshed", refreshed)]
+    assert not login_calls(fakes, "gh")
 
 
 # Protects: the gh-auth probe passes on REST access when GraphQL is blocked.

@@ -1,6 +1,10 @@
 pub mod actions;
 pub mod store;
+#[cfg(test)]
+mod tests;
 use std::{env, path::PathBuf};
+#[cfg(test)]
+use store::Store;
 
 pub type Result<T, E = String> = std::result::Result<T, E>;
 

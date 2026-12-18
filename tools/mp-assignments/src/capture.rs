@@ -2,12 +2,15 @@
 use crate::Result;
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use regex::Regex;
+use rusqlite::{Connection, OpenFlags, types::Value as Sql};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::File,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs::{self, File},
     io::{self, BufRead, BufReader, Read},
-    path::Path,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
@@ -346,7 +349,7 @@ fn filename(path: &Path) -> &str {
         .unwrap_or_default()
 }
 
-pub fn read_source(path: &Path, provider: &str, after: &str) -> io::Result<Value> {
+fn read_source(path: &Path, provider: &str, after: &str) -> io::Result<Value> {
     let name = filename(path).split(".jsonl").next().unwrap();
     let session = if provider == "Codex" {
         name.chars()
@@ -392,4 +395,270 @@ pub fn read_source(path: &Path, provider: &str, after: &str) -> io::Result<Value
         "last":h.evidence.last,"lines":n,"fingerprint":format!("{:x}",h.evidence.fingerprint.finalize()),
         "bad":bad,"unmatched":h.unmatched,
     }))
+}
+
+// Include worker evidence in the original session. Ignore duplicate transcript copies.
+fn index(sources: &Map<String, Value>) -> Result<(Value, Value)> {
+    let mut parents = HashMap::new();
+    let mut groups: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let mut records = json!({});
+    let invalid = "invalid transcript cache";
+    for source in sources.values() {
+        if let Some(parent) = source["parent"].as_str() {
+            parents.insert(source["session"].as_str().ok_or(invalid)?, parent);
+        }
+    }
+    for source in sources.values() {
+        let session = source["session"].as_str().ok_or(invalid)?;
+        let mut owner = session;
+        let mut walked = HashSet::new();
+        while let Some(parent) = parents.get(owner) {
+            if !walked.insert(owner) {
+                break;
+            }
+            owner = parent;
+        }
+        let fingerprint = source["fingerprint"].as_str().ok_or(invalid)?;
+        if truthy(&source["last"]) {
+            groups.entry(owner).or_default().insert(fingerprint);
+        }
+        for item in source["inputs"].as_array().ok_or(invalid)? {
+            let id = item["id"].as_str().ok_or(invalid)?;
+            let identity = item["session"].as_str().ok_or(invalid)?;
+            if records.get(id).is_none() || identity == session {
+                records[id] = item.clone();
+            }
+            if identity != session {
+                groups.entry(identity).or_default().insert(fingerprint);
+            }
+        }
+    }
+    let mut versions = json!({});
+    for (sid, hashes) in groups {
+        versions[sid] = Value::String(digest(
+            hashes.into_iter().collect::<Vec<_>>().join(" ").as_bytes(),
+        ));
+    }
+    Ok((records, versions))
+}
+
+fn matching(base: &Path, pattern: &str) -> impl Iterator<Item = PathBuf> {
+    let base = glob::Pattern::escape(&base.to_string_lossy());
+    glob::glob(&format!("{base}/{pattern}"))
+        .expect("valid glob pattern")
+        .flatten()
+}
+
+// Avoid following symlinked directories when walking a recursive sessions tree.
+fn codex_paths(base: &Path, paths: &mut BTreeSet<PathBuf>) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            codex_paths(&path, paths);
+        } else {
+            let name = filename(&path);
+            if name.starts_with("rollout-")
+                && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
+            {
+                paths.insert(path.canonicalize().unwrap_or(path));
+            }
+        }
+    }
+}
+
+fn cached(
+    path: &Path,
+    provider: &str,
+    after: &str,
+    cutoff: i128,
+    cache: &Value,
+) -> io::Result<Option<Value>> {
+    let stat = path.metadata()?;
+    let mtime = i128::from(stat.mtime()) * 1_000_000_000 + i128::from(stat.mtime_nsec());
+    let ctime = i128::from(stat.ctime()) * 1_000_000_000 + i128::from(stat.ctime_nsec());
+    if mtime < cutoff && ctime < cutoff {
+        return Ok(None);
+    }
+    let token = json!([3, after, mtime, ctime, stat.len()]);
+    let old = &cache[path.to_string_lossy().as_ref()];
+    if old["stat"] == token {
+        return Ok(Some(old.clone()));
+    }
+    let mut source = read_source(path, provider, after)?;
+    source["stat"] = token;
+    Ok(Some(source))
+}
+
+fn identity(item: &Value) -> Option<(&str, &str, &str)> {
+    Some((
+        item["provider"].as_str()?,
+        item["session"].as_str()?,
+        item["source_hash"].as_str()?,
+    ))
+}
+
+pub fn discover(
+    home: &Path,
+    after: &str,
+    cache: &Value,
+    signals: &Value,
+) -> Result<(Value, Value, Value, Value, Value)> {
+    // Older clients hashed a different text representation of structured output.
+    // An identical input line in the same session keeps its original ledger ID.
+    let known: HashMap<_, _> = signals
+        .as_object()
+        .ok_or("invalid signals")?
+        .iter()
+        .filter_map(|(id, item)| Some((identity(item)?, id)))
+        .collect();
+    let after = utc(after)?;
+    let cutoff = i128::from(
+        DateTime::parse_from_rfc3339(&after)
+            .map_err(|_| "invalid cutoff")?
+            .timestamp_micros(),
+    ) * 1_000;
+    let mut sources = Map::new();
+    let mut gaps = Vec::new();
+    let mut counts = json!({});
+    let mut claude = BTreeSet::new();
+    let mut codex = BTreeSet::new();
+    let projects = home.join(".claude/projects");
+    if projects.is_dir() {
+        for pattern in ["*/*.jsonl", "*/*/subagents/*.jsonl"] {
+            for path in matching(&projects, pattern) {
+                claude.insert(path.canonicalize().unwrap_or(path));
+            }
+        }
+    } else {
+        gaps.push(format!("Unavailable {}", projects.display()));
+    }
+    for dir in [".codex/sessions", ".codex/archived_sessions"] {
+        let base = home.join(dir);
+        if base.is_dir() {
+            codex_paths(&base, &mut codex);
+        } else {
+            gaps.push(format!("Unavailable {}", base.display()));
+        }
+    }
+    for (provider, paths) in [("Claude", claude), ("Codex", codex)] {
+        counts[provider] = json!(paths.len());
+        for path in paths {
+            let name = filename(&path);
+            let mut info = match cached(&path, provider, &after, cutoff, cache) {
+                Ok(Some(info)) => info,
+                Ok(None) => continue,
+                Err(err) => {
+                    let message = match err.kind() {
+                        io::ErrorKind::NotFound => "FileNotFoundError",
+                        io::ErrorKind::PermissionDenied => "PermissionError",
+                        io::ErrorKind::IsADirectory => "IsADirectoryError",
+                        io::ErrorKind::UnexpectedEof => "EOFError",
+                        _ if name.ends_with(".zst") => "ZstdError",
+                        _ => "OSError",
+                    };
+                    gaps.push(format!("{name} {message}"));
+                    continue;
+                }
+            };
+            let invalid = "invalid transcript cache";
+            let bad = info["bad"].as_array().ok_or(invalid)?;
+            if !bad.is_empty() {
+                let lines = bad
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                gaps.push(format!("{name} unreadable lines [{lines}]"));
+            }
+            for pending in info["unmatched"].as_array().ok_or(invalid)? {
+                gaps.push(format!(
+                    "{name} scheduled turn needs inspection at line {}",
+                    pending[0]
+                ));
+            }
+            for item in info["inputs"].as_array_mut().ok_or(invalid)? {
+                if let Some(id) = identity(item).and_then(|k| known.get(&k)) {
+                    item["id"] = json!(id);
+                }
+            }
+            sources.insert(path.to_string_lossy().into_owned(), info);
+        }
+    }
+    let (records, versions) = index(&sources)?;
+    Ok((
+        Value::Object(sources),
+        records,
+        versions,
+        json!(gaps),
+        counts,
+    ))
+}
+
+fn sql_value(v: Sql) -> Option<Value> {
+    Some(match v {
+        Sql::Null => Value::Null,
+        Sql::Integer(n) => json!(n),
+        Sql::Real(n) => json!(n),
+        Sql::Text(s) => Value::String(s),
+        Sql::Blob(_) => return None,
+    })
+}
+
+fn codex_schedules(home: &Path, tasks: &mut Vec<Value>) -> Option<()> {
+    let db = home.join(".codex/sqlite/codex.db");
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, last_run_at, next_run_at, rrule FROM automations
+        WHERE status = 'ACTIVE' AND instr(prompt, ?) = 0",
+        )
+        .ok()?;
+    let mut rows = stmt.query([MARKER]).ok()?;
+    while let Some(row) = rows.next().ok()? {
+        let task = sql_value(row.get(0).ok()?)?;
+        tasks.push(json!({"provider":"Codex","task":identifier(&task)?,
+            "last":sql_value(row.get(1).ok()?)?,"next":sql_value(row.get(2).ok()?)?,
+            "rule":sql_value(row.get(3).ok()?)?}));
+    }
+    Some(())
+}
+
+fn claude_schedules(path: &Path, tasks: &mut Vec<Value>) -> Option<()> {
+    let catalog: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    for item in catalog["scheduledTasks"].as_array()? {
+        item.as_object()?;
+        if truthy(&item["enabled"]) {
+            tasks.push(json!({"provider":"Claude","task":identifier(&item["id"])?,
+                "last":item["lastRunAt"],"due":item["lastScheduledFor"],
+                "rule":item.get("cronExpression").unwrap_or(&item["fireAt"])}));
+        }
+    }
+    Some(())
+}
+
+/// Inspect due tasks even when no transcript appeared. Read only IDs and timing.
+pub fn schedules(home: &Path) -> (Value, Value) {
+    let mut tasks = Vec::new();
+    let mut missing = Vec::new();
+    if codex_schedules(home, &mut tasks).is_none() {
+        missing.push("Codex schedule unavailable");
+    }
+    let base = home.join("Library/Application Support/Claude/claude-code-sessions");
+    let mut catalogs = matching(&base, "*/*/scheduled-tasks.json").peekable();
+    if catalogs.peek().is_none() {
+        missing.push("Claude schedule unavailable");
+    }
+    for path in catalogs {
+        if claude_schedules(&path, &mut tasks).is_none() {
+            missing.push("Claude schedule unavailable");
+        }
+    }
+    fn task_key(task: &Value) -> (Option<&str>, Option<&str>) {
+        (task["provider"].as_str(), task["task"].as_str())
+    }
+    tasks.sort_by(|a, b| task_key(a).cmp(&task_key(b)));
+    (Value::Array(tasks), json!(missing))
 }

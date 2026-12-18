@@ -25,7 +25,7 @@ If your shell cannot find `auth-helper`, run `dotfiles-pr sync`. It links every 
 | Command | What it does |
 | --- | --- |
 | `auth-helper check` | Non-interactive. Checks each provider and prints a table and the fix for each login that is not ok. Exits 0 when every required login is ok and every probe passes. Otherwise it exits 1. |
-| `check --require P[,P...]` | Sets the providers that must be ok. The default is `gh` only. All providers are always reported. |
+| `check [--require P[,P...]] [--only-required]` | Sets the required providers (default `gh`). The tool checks and reports all providers unless you add `--only-required`. It still runs all requested access checks from `--probes`. |
 | `check --horizon DURATION` | Marks a login `expiring` when its known or estimated expiry falls inside the duration, for example `8h`, `90m`, or `1h30m`. A login with an unknown expiry keeps its status and gets a warning. See [Expiry](#expiry). |
 | `check --probes SET[,SET...]` | Also runs the read-only access probes of a set from the [team config](#configuration). Each failed probe makes the check fail. Without probe sets in the team config, each requested set fails as `not configured`. |
 | `check --json` | Prints the JSON report below instead of the table. |
@@ -63,8 +63,8 @@ On a devbox, the `okta` check and `refresh` differ from this row: `auth-helper` 
 
 Okta's `expiresAt` is only the 2-hour idle expiry, which each page load renews. So `auth-helper` does not use it as the expiry: `expires_at` stays `null`, and `--horizon` keeps the unknown-lifetime warning until the absolute session limit is known.
 
-The Claude Code cloud egress proxy blocks GraphQL. There, `gh auth status` reports an error for a working token.
-So when `gh auth status` does not report success, `auth-helper` calls `gh api user` (REST). If that works, the gh login is `ok`, and `refresh` does not open a browser login.
+The Claude Code cloud proxy blocks GraphQL, so `gh auth status` can report an error for a working token. If `gh api user` (REST) succeeds, the login is `ok` and `refresh` skips browser login.
+If REST reports HTTP 401 or `Bad credentials`, the login is `expired`. An inconclusive REST check, such as a network outage, returns `error` and leaves the GitHub login history unchanged.
 
 Spacelift is `error` when another profile is current, with the login command as its fix. It is also `error` while any `SPACELIFT_API_*` variable is set, because spacectl uses those credentials before the selected profile. Its fix is then `unset` with the variable names. The tool never prints their values.
 

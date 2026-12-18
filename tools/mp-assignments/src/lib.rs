@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod capture;
 pub mod metrics;
 pub mod store;
 #[cfg(test)]

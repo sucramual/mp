@@ -1,0 +1,11 @@
+pub mod actions;
+use std::{env, path::PathBuf};
+
+pub type Result<T, E = String> = std::result::Result<T, E>;
+
+fn home() -> Result<PathBuf> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("invalid home".into())
+}

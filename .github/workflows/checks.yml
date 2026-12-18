@@ -79,6 +79,24 @@ jobs:
           DOTFILES_LEAK_TERMS: ${{ secrets.DOTFILES_LEAK_TERMS }}
           DOTFILES_LEAK_TERMS_OPTIONAL: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '1' || '' }}
 
+  assignments:
+    name: Rust assignment server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: astral-sh/setup-uv@v10.2.0
+      - name: Check the Rust server, shared streams and both client protocols
+        working-directory: tools/mp-assignments
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked
+
   leaks:
     name: leaks
     runs-on: ubuntu-latest
@@ -97,7 +115,7 @@ jobs:
   # group job above passed, so the protection rule needs no change. always() makes it report on a failure too.
   checks:
     name: checks
-    needs: [lint, links, md-budgets, tests, leaks]
+    needs: [lint, links, md-budgets, tests, assignments, leaks]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2

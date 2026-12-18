@@ -5,6 +5,7 @@ pub mod metrics;
 pub mod store;
 #[cfg(test)]
 mod tests;
+pub mod tools;
 use std::{env, path::PathBuf};
 #[cfg(test)]
 use store::Store;

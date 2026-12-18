@@ -426,6 +426,96 @@ fn validate(state: &Value, data: &Value) -> Result<String> {
     Ok(review["parent"].as_str().unwrap_or(id).to_owned())
 }
 
+fn access_checked(db: &mut Register, mut details: Value, access: &Value) -> Result<()> {
+    extend(&mut details, access)?;
+    db.transaction(|conn, _| emit(conn, "AccessChecked", &details, None).map(|_| ()))
+}
+
+fn perform(db: &mut Register, mut req: Value) -> Result<Value> {
+    let step = req["step"].as_str().unwrap_or_default().to_owned();
+    if !(1..=96).contains(&step.len())
+        || !step
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        || object(&req)?.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "assignment" | "step" | "repository" | "number" | "action"
+            )
+        })
+    {
+        return Err("invalid request".into());
+    }
+    let saved = db.transaction(|conn, state| {
+        let key = validate(&state, &req)?;
+        let alias = format!("{}:{step}", field(&req, "assignment")?);
+        req["assignment"] = json!(key);
+        let slots = &state["steps"][&key];
+        if let Some(slot) = slots.get(&alias).or_else(|| slots.get(&step)) {
+            if slot["request"] != req {
+                return Err("step belongs to a different request".into());
+            }
+            if slot["result"]["state"] != "blocked" {
+                return Ok(Some(slot["result"].clone()));
+            }
+            if slots.get(&alias).is_some() {
+                return Err("use a fresh step after a name collision".into());
+            }
+        }
+        if !actions::permitted(&req)? {
+            let denied = json!({"state":"denied","reason":"outside configured scope"});
+            emit(
+                conn,
+                "ActionFinished",
+                &json!({"request":req,"result":denied}),
+                None,
+            )?;
+            return Ok(Some(denied));
+        }
+        // Commit before running any external command. A restart must never repeat ambiguous work.
+        emit(
+            conn,
+            "ActionReserved",
+            &json!({"request":req,"result":{"state":"interrupted"}}),
+            None,
+        )?;
+        Ok(None)
+    })?;
+    if let Some(result) = saved {
+        return Ok(result);
+    }
+    let access = actions::credentials(&json!(["gh"]), "0s")?;
+    access_checked(
+        db,
+        json!({"assignment":req["assignment"],"step":step}),
+        &access,
+    )?;
+    let result = if access["ok"] != true {
+        json!({"state":"blocked","reason":access["providers"]["gh"]})
+    } else {
+        match actions::permitted(&req).and_then(|allowed| {
+            if allowed {
+                db.check()?;
+                actions::read(&req)
+            } else {
+                Ok(json!({"state":"denied","reason":"scope changed"}))
+            }
+        }) {
+            Ok(result) => result,
+            Err(_) => json!({"state":"blocked","reason":"unverified"}),
+        }
+    };
+    db.transaction(|conn, _| {
+        emit(
+            conn,
+            "ActionFinished",
+            &json!({"request":req,"result":result}),
+            None,
+        )?;
+        Ok(result)
+    })
+}
+
 fn history(conn: &Connection, state: &Value, data: &Value) -> Result<Value> {
     let after = match data.get("after") {
         Some(v) => v
@@ -549,6 +639,16 @@ fn resume(state: &Value, data: &Value) -> Result<Value> {
 
 pub fn execute(op: &str, data: Value) -> Result<Value> {
     let db = &mut Register::current()?;
+    if op == "execute" {
+        return perform(db, data);
+    }
+    if op == "preflight" {
+        let key = db.transaction(|_, state| validate(&state, &data))?;
+        let horizon = field(&data, "horizon")?;
+        let result = actions::credentials(&data["required"], horizon)?;
+        access_checked(db, json!({"assignment":key,"horizon":horizon}), &result)?;
+        return Ok(result);
+    }
     db.transaction(|conn, mut state| {
         if matches!(op, "scan" | "reported" | "reconcile") {
             scan(conn, &state)?;

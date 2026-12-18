@@ -150,6 +150,7 @@ fn cli(args: &[String]) -> Result<Value> {
                 .map(|t| Value::String(t.name.to_string()))
                 .collect(),
         )),
+        "install-hooks" => hooks::install().map(|_| json!({"installed":true})),
         "excerpt" => {
             let v = input()?;
             let line = v["line"].as_u64().ok_or("missing line")? as usize;

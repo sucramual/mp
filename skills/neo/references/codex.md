@@ -32,11 +32,11 @@ Keep the turn active unless the router verifies the scheduled wake below. A shel
 
 ### Scheduled router wake
 
-When only long waits remain and Marcus requested scheduled follow-ups, use a local Codex app heartbeat in this thread if available. Otherwise stay active as above. Never end a turn while workers or other waits require active polling.
+For Matrix runs with scheduled follow-ups, maintain one recurring local Codex app heartbeat in this thread. Use the returned `wake_at` and any earlier plan deadline. Otherwise stay active as above. Never end a turn while workers or other waits require active polling.
 
 1. Follow matrix run recovery with key `heartbeat`. Check existing automations by run ID and token before creation. For `start` only, use `automation_update` with `mode=create`, `kind=heartbeat`, `destination=thread` and `status=ACTIVE`. Include the run ID, token, durable plan path and stop condition. Ask the router to recover all chains and check fresh evidence. Never put a proof command or a merge instruction in the prompt.
 2. Bind the returned automation ID. Reuse this one timer for the earliest outstanding wake. View it by ID and verify the run, token, target thread, active status and schedule against the request. Confirm a future occurrence in time for the wait. A creation receipt or `COUNT=1` alone is insufficient. If verification fails, keep waiting actively.
-3. On each wake, recover before acting. Use the shared proof claim even after duplicate notifications. Recheck whether the timer paused or fired. Update the verified timer for remaining waits. When no scheduled wait remains, delete only that recorded ID after matching the run, token and thread again. Confirm deletion before releasing it. If ownership is unclear, leave it alone and report the gap.
+3. On each wake, recover before acting. Use the shared proof claim even after duplicate notifications. Recheck whether the timer paused or fired. Update the verified timer for remaining waits. Only when every check passed audit or Marcus explicitly cancelled it, delete that recorded ID after matching the run, token and thread again. Confirm deletion before releasing it. If ownership is unclear, leave it alone and report the gap.
 
 ## Status
 

@@ -28,10 +28,10 @@ To hand off a long wait:
 1. Run each check that can pass now, and tick those items as Close step 4 says.
 2. Do Close steps 1 and 2 for your own sessions. End each open `agent-trace` span, and open no span for the long wait.
 3. Write the hand-off note to the path that the PR brief names, in the format below. A new session with no other context must be able to run the proof from it.
-4. Stop your heartbeat, each PR watcher, and each interim check that you scheduled: a read before `Earliest` proves nothing. Keep receiving router messages until step 6, so an answer from `/matrix` still wakes you.
+4. Keep receiving router messages. Keep the worker wake until `/matrix` confirms the router wake and accepts the note.
 5. Send `/matrix` the path of the note and your close draft for the items that you ticked.
 6. When `/matrix` confirms the note, run `python3 <matrix skill dir>/scripts/handoff.py accept <note> <chain status file> --wake-at <the Earliest time of the note> --note "<few words>"`. It writes the state `accepted` with `wake_at` and `handoff`, and it refuses a time with no zone. Never write `accepted` by hand. This is your last write, and it ends the outbox wait.
-7. End the turn and start no wait. `/matrix` closes your session.
+7. After `accept` succeeds, stop the worker heartbeat, PR watchers and interim checks. End the turn. On refusal, keep the wake and report the error to the router.
 
 Never run `accept` before `/matrix` confirms the note: no worker is open after that write, so a note with a gap can no longer be fixed by the session that knows the answer.
 

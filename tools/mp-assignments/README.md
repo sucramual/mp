@@ -72,6 +72,12 @@ Start `./mp-assignments --task ABSOLUTE_PATH` over standard input and output. Th
 
 Task events cannot change assignment scores, approvals or receipts. The task owns its evidence checks. The server has no command execution tool.
 
+### Matrix on this Mac
+
+Expose the same installed executable to both local Matrix clients. From the stable installation directory, run `mkdir -p "$HOME/.local/bin"` and `ln -s "$PWD/mp-assignments" "$HOME/.local/bin/mp-assignments"` once. Keep the existing server registration and tool approvals.
+
+[Run recovery](../../skills/matrix/references/recovery.md) creates one private stream for each new run. The stream stores the named checks, accepted notes, due times, owner IDs, claims and outcomes. Keep secrets and raw results out of the notes. The grant lives outside the run folder under `${XDG_STATE_HOME:-$HOME/.local/state}/mp-assignments/matrix`. Keep it private. The host schedules the wake and tests access to the target. The server cannot restart a stopped host or sign in for the user.
+
 ## Verification
 
 Run these commands from this directory. The integration tests use the repository's Python test runner and temporary registers. They exercise the compiled Rust executable. The preview case uses synthetic events and requires no schedule or GitHub access.

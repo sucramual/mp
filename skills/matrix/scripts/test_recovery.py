@@ -104,3 +104,11 @@ def test_corrupt_state_cannot_become_a_due_verdict(tmp_path):
     status.write_text(json.dumps({"id": "CH-1", "state": "due"}))
     assert call(tmp_path, "recover")["chains"]["CH-1"]["state"] == "invalid"
     call(tmp_path, "take", "CH-1", error="unexpected chain")
+
+
+def test_local_failed_access_never_consumes_the_claim(tmp_path):
+    call(tmp_path, "init", "CH-1")
+    accept(tmp_path, "2020-01-01T00:00:00Z")
+    assert call(tmp_path, "take", "CH-1", "--access", "denied") == {"action": "blocked", "notify": True}
+    assert not call(tmp_path, "recover")["taken"]
+    assert call(tmp_path, "take", "CH-1", "--access", "ok")["action"] == "read"

@@ -165,6 +165,9 @@ def operate(args, path: Path) -> dict:
             if restored:
                 save(path, data, stream)
             return {"action": "reconcile", "token": prior["token"]}
+        if stream and not same:
+            # Restore the accepted status before a claim lets later wakes trust the local file.
+            write_atomic(folder / f"{key}.json", stream.notes[key]["status"])
         data["taken"][key] = {"accepted": row["accepted"], "token": secrets.token_hex(16)}
         result = {"action": "read", **row}
     elif args.command == "inspect":

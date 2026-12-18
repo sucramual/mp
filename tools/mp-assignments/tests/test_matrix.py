@@ -205,3 +205,9 @@ def test_interrupted_status_replace_does_not_restart_worker(run):
     current = call("recover")
     assert current["chains"]["CH-1"]["state"] == "due"
     assert current["slots"]["CH-1"] is None
+    assert call("take", "CH-1", "--access", "ok")["action"] == "read"
+    assert call("recover")["chains"]["CH-1"]["state"] == "due"
+    again = call("take", "CH-1", "--access", "ok")
+    assert again["action"] == "reconcile"
+    resumed = call("take", "CH-1", "--access", "ok", "--resume", again["token"])
+    assert resumed["note"] == note.read_text()

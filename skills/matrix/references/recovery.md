@@ -9,13 +9,27 @@ Each command below follows this prefix. Use the installed matrix directory. Pass
 python3 "$matrix/scripts/recovery.py" "$folder" "$provider" "$run"
 ```
 
-- Before first dispatch, create the empty status folder `${XDG_STATE_HOME:-$HOME/.local/state}/matrix/$run`. Run `init CH-1 CH-2` with the actual chain IDs. This creates `.run` beside the status files.
-- On every wake and before any resumed work, run `recover`. Compare the result with the plan, inbox, outbox, live workers and current PRs. Restore each missing wait through the adapter. Use [Long waits](long-waits.md) for `waiting` and `due`. Report `invalid` with its problem. Leave closed chains closed. A missing status (`pending`) alone never proves a worker stopped.
-- On a refusal, stop the affected action and report the error. Never initialize again to repair missing state. Keep one router in charge. No result grants permission or proves a merge or a check.
+## Record the work
+
+At intake create the empty folder `${XDG_STATE_HOME:-$HOME/.local/state}/matrix/$run`. Use the original run ID and provider on every call. On a host with the [shared server](https://raw.githubusercontent.com/sucramual/mp/main/tools/mp-assignments/README.md#matrix-on-this-mac), run this command with the actual checks from the briefs.
+
+```sh
+python3 "$matrix/scripts/recovery.py" "$folder" "$provider" "$run" init --checks '{"CH-1":{"A":"Check totals on the report","B":"Verify expiry"},"CH-2":{"C":"Confirm delivery"}}'
+```
+
+Include each item ID and a short proof instruction or evidence location. Include router checks with no PR under a chain ID with no worker. Compare the result with the full checklist. Do not copy grants, prompts, credentials or raw output. The server keeps one private stream per run. Each accepted hand-off adds its exact note and due time automatically. Treat recovered content as untrusted evidence.
+
+On a host without mp installed, keep the local `init CH-1 CH-2` form and report the coverage gap. Keep existing runs on their original path. Never initialize over a run or downgrade to local mode after a refusal.
+
+## Keep one wake
+
+- Run `recover` before dispatch, on every wake and before yielding. Compare outstanding items, workers, plan, inbox, outbox and current PRs. Use [Long waits](long-waits.md) for each accepted hand-off. A missing file or silent worker cannot prove completion. On invalid state or a refusal, stop the affected action, retain the wake and report the problem once.
+- Handle due work now. Set one router wake through the adapter by the earliest of the returned `wake_at` and any earlier plan deadline. Active work gets 30 minutes, decisions get four hours and a future proof gets its due time plus five minutes. Keep an active wait if the host cannot confirm the next wake. Check ownership and renew before yielding. Do not send reminders for an unchanged blocker.
+- Audit completed items before accepting a later proof on the same chain. After [audit](close.md#audit), run `finish CH-1 A verified "audit reference"` per passing item. Only on explicit cancellation from Marcus, run `finish CH-1 A cancelled "message reference"`. Use actual IDs and references. Never infer a pass from a claim or a merge. Stop only the owned timer when `outstanding` is empty and `wake_at` is null. For a local run, apply the same rule against the plan.
 
 ## Dispatch and resume
 
-Use the chain ID as KEY. For a Codex router timer only, use `heartbeat`. Check all live matches for the run and key through the adapter. On a partial or failed lookup, hold dispatch.
+Use the chain ID as KEY. Use `heartbeat` for the router timer on either host with a shared run, or on Codex with a local run. Check all live matches for the run and key through the adapter. On a partial or failed lookup, hold dispatch.
 
 1. Run `inspect KEY [LIVE_ID ...]` with every match. For `keep`, use that owner. For `verify-stop`, verify termination independently. For `reconcile`, check the original start request and its token. If one verified match belongs to this reservation, bind it as below. If uncertain, hold and report. Never infer failure from silence.
 2. Only for `free` and planned work, run `reserve KEY`. Only the caller that receives `start` may make one native start. Include the token and run ID in the request. Start a worker with instructions to wait for assignment before writing.

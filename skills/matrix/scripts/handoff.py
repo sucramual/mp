@@ -30,6 +30,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from matrix_stream import Stream, locked, tracked
+
 
 class Refusal(Exception):
     """The input cannot be accepted. Each line names one problem."""
@@ -66,33 +68,61 @@ def accept(note: Path, status: Path, wake_at: str, words: str | None) -> None:
         raise Refusal(
             f"--wake-at {wake_at!r} is not a UTC ISO time with a zone, such as 2026-12-09T08:45:00Z"
         ) from error
+    stream = Stream(status.parent) if tracked(status.parent) else None
     try:
-        chain = json.loads(status.read_text())
+        if stream and not status.exists():
+            chain = stream.notes[status.stem]["status"]
+        else:
+            chain = json.loads(status.read_text())
         chain_id = chain["id"]
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise Refusal(f"{status}: the chain status file must exist and give the chain id") from error
     if not isinstance(chain_id, str):
         raise Refusal(f"{status}: the chain id must be a string")
     kept = {key: chain[key] for key in ("id", "pr", "url") if key in chain}
-    digest = hashlib.sha256(note.read_bytes()).hexdigest()  # binds the note that the router confirmed
+    content = note.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()  # binds the note that the router confirmed
     new = {**kept, "state": "accepted", "wake_at": when, "handoff": str(note.resolve()), "handoff_sha256": digest}
     if words:
         new["note"] = words
     new["updated"] = dt.datetime.now(dt.UTC).isoformat()
+    if stream:
+        if chain_id != status.stem or chain_id not in stream.run["outstanding"]:
+            raise Refusal("inactive chain")
+        stream.append("HandoffAccepted", {"status": new, "note": content.decode()})
     write_atomic(status, new)
     print(f"accepted {chain_id}: wake_at {when}")
 
 
-def read_status(path: Path, now: dt.datetime, *, include_note: bool = False) -> dict:
+def read_status(path: Path, now: dt.datetime, *, include_note: bool = False, stream=None) -> dict:
     row: dict[str, object] = {"id": path.stem, "verdict": "invalid", "file": str(path)}
+    backup = stream.notes.get(path.stem) if stream else None
     try:
-        chain = json.loads(path.read_text())
+        if stream and backup:
+            # The stream commits before the local file. A stale file cannot retire an unclaimed proof.
+            saved = backup["status"]
+            claim = stream.run["taken"].get(path.stem, {})
+            if claim.get("accepted") != saved["updated"] or not path.exists():
+                chain = saved
+            else:
+                chain = json.loads(path.read_text())
+        else:
+            chain = json.loads(path.read_text())
+            if stream and chain["state"] == "accepted":
+                raise ValueError("missing stream acceptance")
         if chain["state"] != "accepted":
             return {"id": chain["id"], "state": chain["state"]}
         row["id"] = chain["id"]
         row.update({key: chain[key] for key in ("wake_at", "handoff") if key in chain})
         verdict = "due" if wake_time(chain["wake_at"]) <= now else "waiting"
-        note = Path(chain["handoff"]).read_bytes()
+        if backup and chain != backup["status"]:
+            raise ValueError("status differs from the accepted hand-off")
+        try:
+            note = Path(chain["handoff"]).read_bytes()
+        except FileNotFoundError:
+            if not backup:
+                raise
+            note = backup["note"].encode()
         if hashlib.sha256(note).hexdigest() != chain["handoff_sha256"]:
             raise ValueError("the note is not the one that was accepted")
         if include_note:
@@ -110,8 +140,15 @@ def due(folder: Path) -> None:
     if not folder.is_dir():
         raise Refusal(f"{folder}: not a folder, so no chain was checked")
     now = dt.datetime.now(dt.UTC)
-    for path in sorted(folder.glob("*.json")):
-        row = read_status(path, now)
+    stream = Stream(folder) if tracked(folder) else None
+    if stream:
+        paths = [folder / f"{key}.json" for key in stream.run["outstanding"]]
+    else:
+        paths = sorted(folder.glob("*.json"))
+    for path in paths:
+        if stream and path.stem not in stream.notes and not path.exists():
+            continue
+        row = read_status(path, now, stream=stream)
         if "verdict" in row:
             print(json.dumps(row), flush=True)
 
@@ -128,10 +165,11 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "accept":
-            accept(args.note, args.status, args.wake_at, args.words)
+            with locked(args.status.parent):
+                accept(args.note, args.status, args.wake_at, args.words)
         else:
             due(args.folder)
-    except Refusal as refusal:
+    except (Refusal, OSError, ValueError, TypeError, KeyError) as refusal:
         print(refusal, file=sys.stderr)
         return 2
     return 0

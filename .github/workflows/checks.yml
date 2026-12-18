@@ -79,43 +79,24 @@ jobs:
           DOTFILES_LEAK_TERMS: ${{ secrets.DOTFILES_LEAK_TERMS }}
           DOTFILES_LEAK_TERMS_OPTIONAL: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '1' || '' }}
 
-  task-streams:
-    name: Task streams (${{ matrix.server }})
+  assignments:
+    name: Rust assignment server
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        server: [python, rust]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
       - uses: astral-sh/setup-uv@v10.2.0
-      - name: Compile and test the Rust candidate
-        if: matrix.server == 'rust'
-        working-directory: tools/mp-assignments/rust-stream
+      - name: Check the Rust server, shared streams and both client protocols
+        working-directory: tools/mp-assignments
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           cargo build --locked
-          echo "MP_STREAM_BIN=$PWD/target/debug/mp-stream" >> "$GITHUB_ENV"
-      - name: Exercise MCP and the preview client in temporary registers
-        working-directory: tools/mp-assignments
-        run: |
-          uv venv "$RUNNER_TEMP/mp-env" --python 3.14
-          py="$RUNNER_TEMP/mp-env/bin/python"
-          uv pip install --python "$py" -r requirements.txt
-          if [ "${{ matrix.server }}" = python ]; then
-            "$py" -B -m unittest test_transport
-          else
-            test -x "$MP_STREAM_BIN"
-          fi
-          "$py" -B -m unittest -v test_stream
-          cd ../preview-monitor
-          "$py" -B -m unittest discover -v
+          uv run --frozen pytest -n 0 tests
 
   leaks:
     name: leaks
@@ -135,7 +116,7 @@ jobs:
   # group job above passed, so the protection rule needs no change. always() makes it report on a failure too.
   checks:
     name: checks
-    needs: [lint, links, md-budgets, tests, task-streams, leaks]
+    needs: [lint, links, md-budgets, tests, assignments, leaks]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2

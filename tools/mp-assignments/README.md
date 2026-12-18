@@ -1,91 +1,85 @@
 # Shared mp assignments
 
-Claude Code and Codex can use one local Model Context Protocol (MCP) server over standard input and output. Both clients write to the same SQLite event stream. A second client can recover a checkpoint and read the receipt for a completed step.
+Claude Code and Codex use one Rust executable for the Model Context Protocol (MCP) server, local commands and prompt and stop hooks. Each assignment has an event history in SQLite. A second client can recover the latest checkpoint and read the receipts for completed actions.
 
-[Client instructions](../../agents/guides/assignments.md) · [Metrics v0.1](../../agents/metrics.md) · [Preview task](../preview-monitor/README.md)
+[Client instructions](../../agents/guides/assignments.md) · [Metrics v0.1](../../agents/metrics.md)
 
 ## Install on one Mac
 
-Use a stable checkout. Run these commands from this directory with Python 3.14, uv and the two signed-in clients. Keep the environment outside the checkout.
+Use a stable checkout with Rust and the existing [auth-helper](../auth-helper/README.md). From this directory, compile and copy the executable. Keep the sibling `auth-helper/bin/auth-helper` executable. It provides login checks and uses its own dependencies.
 
 ```sh
-env_dir="$HOME/.local/share/mp-assignments/venv"
-uv venv --python 3.14 "$env_dir"
-py="$env_dir/bin/python"
-uv pip install --python "$py" -r requirements.txt
-"$py" -B client.py init --after "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-"$py" -B client.py tools
+cargo build --locked --release
+install -m 700 "${CARGO_TARGET_DIR:-target}/release/mp-assignments" ./mp-assignments
+./mp-assignments tools
 ```
 
-Run init only once. The default database is `~/.local/state/mp-assignments/events.sqlite3`. Restore a missing database from backup. To choose another path or allow specific repository reads, create `~/.config/mp/assignments.json` with mode 0600 before initialization. Keep the database in an owner-only directory. Example settings follow.
+For a new register, run `./mp-assignments init --after "$(date -u +%Y-%m-%dT%H:%M:%SZ)"` once. The default database is `~/.local/state/mp-assignments/events.sqlite3`. Keep the database in a private directory. To choose another path or allow specific GitHub reads, create `~/.config/mp/assignments.json` with mode 0600 first. Replace these example values.
 
 ```json
 {"repositories":["example/app"],"database":"/absolute/private/path/events.sqlite3"}
 ```
 
-### Enable user-wide capture
+For an existing register, back it up and keep the same path. Never run `init` to repair missing data. Run `./mp-assignments status` and verify a known checkpoint with `resume` before retiring the previous installation.
 
-These commands affect every project for this user. Run them only with the user's approval. The hooks send the provider, session ID, event name and an opaque turn key. The scanner reads saved local histories from both clients, including local SSH copies. Remote-only sessions and deleted transcripts may be missing. The ledger retains identifiers, timing, hashes, evidence references and review data. Keep its database, reports and backup private.
+## Enable both clients
+
+These commands affect every project for this local user. Run them only with the user's approval. The hooks report the provider, session ID, event name and opaque turn key. The scanner reads local histories including local SSH copies. Remote-only sessions and deleted transcripts may be missing. Keep the database, reports and backups private.
+
+For a new setup, register the server under the same name in each client. For an upgrade, change the existing `mp-assignments` entries to use the absolute binary path with no arguments. Preserve existing tool permissions.
 
 ```sh
-claude mcp add --scope user --transport stdio mp-assignments -- "$py" -B "$PWD/server.py"
-codex mcp add mp-assignments -- "$py" -B "$PWD/server.py"
-"$py" -B hooks.py install
+claude mcp add --scope user --transport stdio mp-assignments -- "$PWD/mp-assignments"
+codex mcp add mp-assignments -- "$PWD/mp-assignments"
+./mp-assignments install-hooks
 ```
 
-In Codex, check `/hooks` for the two new commands. Trust them only after reviewing their paths. Open fresh sessions to pick up the configuration. Check `claude mcp get mp-assignments`, `codex mcp get mp-assignments` and a real `mp_status` call. Check for TurnObserved events with `"$py" -B client.py history`. A tool listing alone cannot confirm a hook ran.
+The installer replaces matching Python hook commands at the same installation path. It leaves other hook groups and host permissions alone. Review changed commands in Codex with `/hooks`. Start fresh sessions to pick up changes. Verify `mp_status` and check `./mp-assignments history` for `TurnObserved` events from both clients. A tool listing alone cannot confirm a hook ran.
 
-## Boundaries and recovery
+## Authority and recovery
 
-| Operation | Effect |
+| Public operations | Effect |
 |---|---|
-| mp_reconcile, mp_status, mp_history | Refresh local records, read current coverage, or page through event headers. |
-| mp_preflight | Run the existing auth-helper for the requested providers and duration. Credentials stay with the provider. Recheck uncertain lifetimes. |
-| mp_execute | Check the configured repository and current GitHub login. Read repository permissions or a numbered PR. Record the reservation before the request. Verify the returned target. |
-| mp_checkpoint, mp_resume | Save the next step with an expected revision or recover the current checkpoint and prior receipts. |
+| `mp_reconcile`, `mp_status`, `mp_history` | Discover inputs from both clients, read current counts or page through event headers. |
+| `mp_preflight` | Check requested providers and duration with auth-helper. Credentials stay with the provider. Recheck uncertain lifetimes. |
+| `mp_execute` | Read a configured GitHub repository or a numbered pull request. Verify login, target and response. |
+| `mp_checkpoint`, `mp_resume` | Save the next step at an expected revision or recover the current checkpoint and prior receipts. |
 
-Only the two GitHub reads use the shared execution path. They require a configured repository. A blocked read can retry after a fresh check. A completed or denied step returns its recorded result. An interrupted reservation needs reconciliation before a fresh read. A receipt does not grant any authority. Keep writes, merges, browser sign-in and approvals under the host's existing controls. The server has no login flow or arbitrary shell tool. This is a same-user trust boundary. Anyone who controls the local account can operate the reviewer.
+Reserve a step before an external call. Retry a blocked read after a fresh check. A verified or denied step returns the saved result. Reconcile an interrupted reservation before taking a fresh step. A receipt grants no authority. Host approvals, writes, merges and interactive sign-in remain under host control.
 
-## Private reviewer
+## Local reviewer
 
-Use `client.py scan` at each review. Inspect the local evidence references. Use `client.py review` with a JSON object on standard input containing the scan's `versions` under `expected` and an array under `changes`. The server refuses a stale version for a changed session. An example change follows.
+The CLI takes a JSON object on standard input for commands with arguments. Use the public tool name without `mp_`. Use `history --after 100` for the next page. The private reviewer uses `scan`, `snapshot`, `review` and `reported`. The CLI includes the metrics summary from the same register read. Only a process started explicitly with `--observer` also exposes the five private observer tools over MCP.
+
+Read the local evidence references from `scan`. Pass its `versions` as `expected` and an array of decisions as `changes` to `review`. A changed session invalidates the review. An example decision follows.
 
 ```json
 {"id":"input-id","kind":"technical","goal":"Verify the change","outcome":"Unfinished","evidence":"L4 accepted"}
 ```
 
-Use one primary technical brief per new originating thread. Use additional for further technical work, other for other work and scheduled for each actual recurring start. Link a continuation with kind continue and a parent ID. Use exclude with a reason for duplicates and administration. Record missed checks separately with kind gap and an ID starting with gap-. Resolve them with kind resolved.
+Count one primary technical brief per originating thread. Use `additional` for further technical work, `other` for other work and `scheduled` for each actual recurring start. Link a continuation with `continue` and a parent ID. Use `exclude` with a reason for duplicates and administration. Record missed checks as `gap` with an ID starting with `gap-`. Resolve them with `resolved`.
 
-For each start record Unfinished, Unknown, Blocked, Missed, Assisted or Unattended. Verified outcomes require proof. Use separate answered, pending, permissions and recoveries lists. Each recovery needs a problem, action and verification. Set complete to the subset of H, P and R established by evidence. Unattended requires H and no interventions. Only a local reviewer can record scores through the observer interface. Review results cannot authorize actions.
-
-`client.py snapshot` replays the event stream. The cache only accelerates transcript lookup. `client.py reported` rescans and freezes the first 20 comparable starts once. It keeps all ongoing records. Scheduling and private reports belong to the local operator.
+For each start record Unfinished, Unknown, Blocked, Missed, Assisted or Unattended. Verified outcomes require proof. Keep answered, pending, permissions and recoveries separate. Each recovery needs a problem, action and verification. Set complete to the subset of H, P and R established by evidence. Unattended requires H and no interventions. The command `reported` freezes the first 20 comparable starts once. Review results cannot authorize actions.
 
 ## Private task streams
 
-A recurring task can keep its own events in the same assignment register. A stream is an ordered sequence of events for one task. Each stream has its own sequence numbers. The shared server stores task data in `task_events`. It cannot change assignment approvals, completion scores or action receipts through these calls.
+Use `./mp-assignments enroll --stream NAME --grant ABSOLUTE_PATH` locally. It prepares the task table in an existing register and creates an owner-only file for one stream. The grant contains `database`, `stream`, `write` and optionally `expires_at` in Unix seconds. Require mode 0600 on the grant and database. Anyone who controls this local account can operate the reviewer and edit local files.
 
-Use `client.py enroll --stream NAME --grant ABSOLUTE_PATH` locally. It prepares the table in an existing assignment register and creates an owner-only file that selects one stream. A grant contains `database`, `stream`, `write` and an optional `expires_at` in Unix seconds. Require mode 0600 on the grant and database. Keep the state directory private. Anyone controlling this local account can also access the files.
-
-The [client](stream_client.py) launches `server.py --task ABSOLUTE_PATH` over standard input and output. Only this mode exposes the following calls. Other MCP clients cannot select a task by passing a path or a stream name.
+Start `./mp-assignments --task ABSOLUTE_PATH` over standard input and output. This mode exposes only two calls. The caller cannot switch streams or databases in the session. A revoked or expired grant stops access.
 
 - `mp_stream_read()` returns the version and ordered events. The first sequence number is 1.
-- `mp_stream_append(expected, events)` commits 1 to 10,000 events in one transaction. Each has an `at` UTC timestamp, a `type` and `data`. The client encodes the data as JSON object text to preserve nested values. Send identical bytes on a retry. An exact retry returns the original version. Other stale writes return `version conflict`. Read again before deciding what to do.
-- A revoked or expired grant stops access. Changing the destination requires a new session. A missing register never causes automatic initialization.
+- `mp_stream_append(expected, events)` commits 1 to 10,000 events together. Each has a UTC `at`, a `type` and `data` encoded as JSON object text. Retry with identical bytes to recover the original version. On a version conflict, read again before deciding what to do.
 
-The task owns external evidence checks and the rules for accepting a result. The shared stream never runs a caller-supplied command. See [the first client](../preview-monitor/README.md).
+Task events cannot change assignment scores, approvals or receipts. The task owns its evidence checks. The server has no command execution tool.
 
 ## Verification
 
-Use the Python environment above. Keep tests on isolated data. The Rust candidate implements only the private task protocol. Setting `MP_STREAM_BIN` selects an executable for this comparison. The default is the Python server.
+Run these commands from this directory. The integration tests use the repository's Python test runner and temporary registers. They exercise the compiled Rust executable. The preview case uses synthetic events and requires no schedule or GitHub access.
 
 ```sh
-"$py" -B -m unittest test_transport test_stream
-(cd ../preview-monitor && "$py" -B -m unittest discover)
-(cd rust-stream && cargo test --locked && cargo build --locked --release)
-export MP_STREAM_BIN="$PWD/rust-stream/target/release/mp-stream"
-"$py" -B -m unittest test_stream
-(cd ../preview-monitor && "$py" -B -m unittest discover)
-unset MP_STREAM_BIN
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo build --locked
+uv run --frozen pytest -n 0 tests
 ```
-
-Both candidates replay the whole task stream. The trial covers small local histories, interrupted commits, competing writers, duplicate calls and local access changes. It does not test external writes or provider token renewal.

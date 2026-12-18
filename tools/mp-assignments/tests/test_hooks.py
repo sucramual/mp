@@ -1,16 +1,16 @@
-"""Exercise the installed hooks with a recording client and an isolated home."""
+"""Exercise the installed hooks with the Rust server and an isolated home."""
 
 import json
 import re
 import shutil
+import sqlite3
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
-from conftest import REPO_ROOT
+from test_mcp import BIN, command
 
-SCRIPT = REPO_ROOT / "tools" / "mp-assignments" / "hooks.py"
+DB = ".local/state/mp-assignments/events.sqlite3"
 CLAUDE = ".claude/settings.json"
 CODEX = ".codex/hooks.json"
 PROMPT = {"hook_event_name": "UserPromptSubmit", "session_id": "s-1", "prompt": "private prompt"}
@@ -21,25 +21,21 @@ def hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     folder = tmp_path / "mp's hooks"
     folder.mkdir()
-    (folder / "client.py").write_text(
-        """import json, sys
-from pathlib import Path
-assert sys.argv[1:] == ["observe"] and sys.dont_write_bytecode
-with (Path.home() / "observations").open("a") as log:
-    print(json.dumps(json.load(sys.stdin)), file=log)
-print("private client output")
-print("private client error", file=sys.stderr)
-"""
-    )
-    return Path(shutil.copy(SCRIPT, folder / "hooks.py"))
+    command("init", None, "--after", "2026-01-01T00:00:00Z")
+    return Path(shutil.copy(BIN, folder / "mp-assignments"))
 
 
 def run(hook: Path, action: str, data: str = "") -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, hook, action], input=data, capture_output=True, text=True, timeout=20)
+    args = ["install-hooks"] if action == "install" else ["hook", action]
+    return subprocess.run([hook, *args], input=data, capture_output=True, text=True, timeout=20)
 
 
 def observations(home: Path) -> list[dict]:
-    return [json.loads(line) for line in (home / "observations").read_text().splitlines()]
+    with sqlite3.connect(home / DB) as conn:
+        return [
+            json.loads(row[0])
+            for row in conn.execute("SELECT payload FROM events WHERE kind='TurnObserved' ORDER BY seq")
+        ]
 
 
 def test_installed_commands_run_once_and_keep_existing_settings(hook: Path, tmp_path: Path) -> None:
@@ -102,10 +98,13 @@ def test_keys_distinguish_phases_and_turns_without_using_prompt_text(
 ) -> None:
     data = {**PROMPT, field: "turn-1"}
     variants = [data, {**data, "prompt": "edited"}, {**data, "hook_event_name": "Stop"}, {**data, field: "turn-2"}]
+    keys = []
     for payload in [*variants, PROMPT, PROMPT]:
         result = run(hook, provider, json.dumps(payload))
         assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
-    first, again, stop, other, missing, missing_again = [record["key"] for record in observations(tmp_path)]
+        keys.append(observations(tmp_path)[-1]["key"])
+    assert len(observations(tmp_path)) == 5
+    first, again, stop, other, missing, missing_again = keys
     assert first == again
     assert len({first, stop, other, missing, missing_again}) == 5
 
@@ -114,7 +113,7 @@ def test_skips_subagents_and_unrelated_events(hook: Path, tmp_path: Path) -> Non
     for change in ({"agent_id": "worker"}, {"hook_event_name": "SubagentStop"}, {"hook_event_name": "PreToolUse"}):
         result = run(hook, "Claude", json.dumps({**PROMPT, **change}))
         assert (result.returncode, result.stdout, result.stderr) == (0, "", "")
-    assert not (tmp_path / "observations").exists()
+    assert observations(tmp_path) == []
 
 
 @pytest.mark.parametrize("bad", ["private", "[]", json.dumps({**PROMPT, "session_id": "/private/path"})])
@@ -122,11 +121,12 @@ def test_malformed_input_warns_without_forwarding_or_blocking(hook: Path, tmp_pa
     result = run(hook, "Codex", bad)
     assert result.returncode == 0 and result.stdout == ""
     assert "invalid" in result.stderr and "private" not in result.stderr
-    assert not (tmp_path / "observations").exists()
+    assert observations(tmp_path) == []
 
 
 def test_client_failure_cannot_block_the_prompt_or_leak_diagnostics(hook: Path) -> None:
-    hook.with_name("client.py").write_text('print("private")\nraise SystemExit("private")\n')
+    db = hook.parent.parent / DB
+    db.rename(db.with_suffix(".saved"))
     result = run(hook, "Claude", json.dumps(PROMPT))
     assert result.returncode == 0 and result.stdout == ""
     assert "failed" in result.stderr and "private" not in result.stderr

@@ -1,11 +1,10 @@
-"""Exercise the Python or MP_STREAM_BIN task server over MCP stdio."""
+"""Exercise the private Rust task server over MCP stdio."""
 
 import asyncio
 import json
 import os
 import signal
 import sqlite3
-import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -13,8 +12,17 @@ from itertools import count
 from pathlib import Path
 from unittest.mock import patch
 
-import assignments
-from stream_client import pack, unpack
+from test_mcp import BIN, command
+
+
+def pack(event):
+    return dict(event, data=json.dumps(event["data"], sort_keys=True, separators=(",", ":"), allow_nan=False))
+
+
+def unpack(view):
+    for event in view.get("events", []):
+        event["data"] = json.loads(event["data"])
+    return view
 
 
 def event(label):
@@ -29,8 +37,8 @@ class Stream(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
-        assignments.initialize("2026-01-01T00:00:00Z")
-        self.path = assignments.database()
+        command("init", None, "--after", "2026-01-01T00:00:00Z")
+        self.path = self.home / ".local/state/mp-assignments/events.sqlite3"
         self.db = self.enterContext(closing(sqlite3.connect(self.path)))
         self.ids = count(1)
 
@@ -49,14 +57,8 @@ class Stream(unittest.IsolatedAsyncioTestCase):
         return out
 
     async def start(self, grant):
-        binary = os.getenv("MP_STREAM_BIN")
-        command = (
-            [Path(binary).resolve()]
-            if binary
-            else [sys.executable, "-B", Path(__file__).resolve().with_name("server.py")]
-        )
         process = await asyncio.create_subprocess_exec(
-            *command,
+            BIN,
             "--task",
             grant,
             cwd=self.home,

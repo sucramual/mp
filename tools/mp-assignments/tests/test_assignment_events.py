@@ -1,11 +1,11 @@
 """Check replay, scoring and private data boundaries across both providers."""
 
-import importlib
+import hashlib
 import json
 import sqlite3
-from pathlib import Path
 
 import pytest
+from test_mcp import command
 
 AFTER = "2026-01-01T00:00:00Z"
 NOW = "2026-01-02T00:00:00Z"
@@ -14,11 +14,24 @@ NOW = "2026-01-02T00:00:00Z"
 @pytest.fixture
 def store(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools/mp-assignments"))
-    ledger = importlib.import_module("assignments")
+
+    class Registry:
+        @staticmethod
+        def database():
+            return tmp_path / ".local/state/mp-assignments/events.sqlite3"
+
+        @staticmethod
+        def execute(op, data=None):
+            if op == "review" and "expected" not in data:
+                data = dict(data, expected=command("snapshot")["versions"])
+            if op == "history" and data:
+                return command("history", None, "--after", str(data["after"]))
+            return command(op, data)
+
+    ledger = Registry()
     for sub in (".claude/projects/project", ".codex/sessions/2026/01/02", ".codex/archived_sessions"):
         (tmp_path / sub).mkdir(parents=True)
-    ledger.initialize(AFTER)
+    command("init", None, "--after", AFTER)
     return ledger
 
 
@@ -174,3 +187,40 @@ def test_missing_register_does_not_reset(store):
     with pytest.raises(ValueError, match="missing"):
         store.execute("status")
     assert not db.exists()
+
+
+def test_rescan_keeps_the_existing_id_of_a_structured_automation(store, tmp_path):
+    # The old client derived missing IDs from the Python string form of structured output.
+    output = [dict(type="input_text", text="<automation_id>test</automation_id>")]
+    item = dict(
+        type="response_item",
+        timestamp="2026-02-01T12:00:00Z",
+        payload=dict(type="function_call_output", name="automation_run", output=output),
+    )
+    line = json.dumps(item) + "\n"
+    path = tmp_path / ".codex/sessions/rollout-zz.jsonl"
+    path.write_text(json.dumps(dict(type="session_meta", payload=dict(id="zz", source="cli"))) + "\n" + line)
+    stamp = "2026-02-01T12:00:00.000000Z"
+    uid = stamp + hashlib.sha256(str(output).encode()).hexdigest()
+    key = hashlib.sha256(f"Codex/zz/{uid}".encode()).hexdigest()[:16]
+    signal = dict(
+        id=key,
+        at=stamp,
+        source_hash=hashlib.sha256(line.encode()).hexdigest(),
+        session="zz",
+        provider="Codex",
+        signal="scheduled",
+        earlier_thread=False,
+        task="test",
+        line=2,
+    )
+    with sqlite3.connect(store.database()) as conn:
+        conn.execute(
+            "INSERT INTO events(at,kind,payload,dedupe) VALUES(?,?,?,?)",
+            (stamp, "InputObserved", json.dumps(signal), "input:" + key),
+        )
+    for _ in range(2):
+        state = store.execute("scan")
+        assert list(state["signals"]) == [key]
+        assert state["sources"][str(path.resolve())]["inputs"][0]["id"] == key
+        assert state["gaps"] == []

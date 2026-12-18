@@ -273,3 +273,66 @@ impl<'a> Store<'a> {
         Ok(json!({"version": end}))
     }
 }
+
+pub fn prepare(conn: &Connection) -> crate::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_events(
+            stream TEXT NOT NULL, seq INTEGER NOT NULL, at TEXT NOT NULL, kind TEXT NOT NULL,
+            payload TEXT NOT NULL, PRIMARY KEY(stream,seq));
+        CREATE TRIGGER IF NOT EXISTS keep_task_events BEFORE DELETE ON task_events
+            BEGIN SELECT RAISE(ABORT,'append only'); END;
+        CREATE TRIGGER IF NOT EXISTS immutable_task_events BEFORE UPDATE ON task_events
+            BEGIN SELECT RAISE(ABORT,'append only'); END;",
+    )
+    .map_err(|_| UNAVAILABLE.into())
+}
+
+pub fn enroll(stream: &str, path: &Path) -> crate::Result<Value> {
+    let database = crate::actions::database()?;
+    if !path.is_absolute()
+        || !(1..=80).contains(&stream.len())
+        || !stream
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+        || !private(&symlink_metadata(&database).map_err(|_| UNAVAILABLE)?)
+    {
+        return Err("invalid stream settings".into());
+    }
+    let resolved = database
+        .parent()
+        .ok_or(UNAVAILABLE)?
+        .canonicalize()
+        .map_err(|_| UNAVAILABLE)?
+        .join(database.file_name().ok_or(UNAVAILABLE)?);
+    let db = Connection::open_with_flags(
+        resolved,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    let kind = db
+        .query_row("SELECT kind FROM events WHERE seq=1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    if kind != "TrackingStarted" {
+        return Err("invalid assignment register".into());
+    }
+    prepare(&db)?;
+    let dir = path.parent().ok_or(DENIED)?;
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|_| DENIED)?;
+    let grant = tempfile::NamedTempFile::new_in(dir).map_err(|_| DENIED)?;
+    serde_json::to_writer(
+        grant.as_file(),
+        &json!({"database":database,"stream":stream,"write":true}),
+    )
+    .map_err(|_| DENIED)?;
+    grant
+        .persist_noclobber(path)
+        .map_err(|_| "cannot create grant")?;
+    Ok(json!({"stream":stream}))
+}

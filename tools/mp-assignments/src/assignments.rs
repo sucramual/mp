@@ -1,8 +1,9 @@
 //! The assignment register is append-only. Only the transcript lookup cache can be replaced.
-use crate::{Result, actions, capture, metrics, store};
+use crate::{Result, actions, capture, home, metrics, store};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::BTreeSet,
     fs::{self, DirBuilder, OpenOptions},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     time::Duration,
@@ -284,6 +285,147 @@ fn replay(conn: &Connection) -> Result<Value> {
     Ok(state)
 }
 
+fn cache(conn: &Connection) -> Result<Value> {
+    match conn.query_row("SELECT data FROM cache WHERE id=1", [], |r| {
+        r.get::<_, String>(0)
+    }) {
+        Ok(data) => serde_json::from_str(&data).map_err(|_| "invalid assignment cache".into()),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(json!({})),
+        Err(_) => Err(UNAVAILABLE.into()),
+    }
+}
+
+fn scan(conn: &Connection, state: &Value) -> Result<()> {
+    let home = home()?;
+    let (sources, seen, versions, gaps, files) = capture::discover(
+        &home,
+        field(state, "after")?,
+        &cache(conn)?,
+        &state["signals"],
+    )?;
+    let mut gaps: BTreeSet<String> = serde_json::from_value(gaps).map_err(|_| INVALID)?;
+    let mut sorted: Vec<_> = object(&seen)?.iter().collect();
+    sorted.sort_by_key(|(key, item)| (item["at"].as_str(), *key));
+    for (key, item) in sorted {
+        if let Some(old) = state["signals"].get(key) {
+            if ["at", "provider", "session", "signal"]
+                .iter()
+                .any(|k| old[k] != item[k])
+            {
+                gaps.insert(format!("Changed identity {key}"));
+            }
+        } else {
+            let mut observed = item.clone();
+            extend(&mut observed, &metrics::pin())?;
+            observed["seen"] = json!(metrics::now());
+            emit(
+                conn,
+                "InputObserved",
+                &observed,
+                Some(&format!("input:{key}")),
+            )?;
+        }
+    }
+    for key in object(&state["signals"])?
+        .keys()
+        .filter(|key| seen.get(*key).is_none())
+    {
+        let review = &state["reviews"][key];
+        if review.is_null()
+            || matches!(
+                review["outcome"].as_str(),
+                Some("Blocked" | "Unfinished" | "Unknown")
+            )
+        {
+            gaps.insert(format!("Source missing for {key}"));
+        }
+    }
+    let (tasks, missing) = capture::schedules(&home);
+    let last = state["schedules"].as_array().and_then(|v| v.last());
+    if last.is_none_or(|v| v["tasks"] != tasks || v["unknown"] != missing) {
+        emit(
+            conn,
+            "ScheduleObserved",
+            &json!({"at":metrics::now(),"tasks":tasks,"unknown":missing}),
+            None,
+        )?;
+    }
+    let removed: Vec<_> = object(&state["versions"])?
+        .keys()
+        .filter(|k| versions.get(*k).is_none())
+        .collect();
+    let mut changed = versions;
+    changed
+        .as_object_mut()
+        .ok_or(INVALID)?
+        .retain(|k, v| state["versions"][k] != *v);
+    emit(
+        conn,
+        "ScanCompleted",
+        &json!({"files":files,"gaps":gaps,"versions":changed,"removed":removed}),
+        None,
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO cache VALUES(1,?)",
+        [sources.to_string()],
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    Ok(())
+}
+
+fn review(conn: &Connection, state: &mut Value, data: &Value) -> Result<()> {
+    let changes = &data["changes"];
+    let rows = changes.as_array().ok_or("expected a nonempty JSON array")?;
+    let observed = data.get("expected").unwrap_or(&state["versions"]);
+    for row in rows {
+        let id = field(row, "id")?;
+        if state["signals"].get(id).is_some() {
+            for (session, stamp) in object(&metrics::stamps(state, id))? {
+                if observed[session] != *stamp {
+                    return Err("evidence changed, rescan and review again".into());
+                }
+            }
+        }
+    }
+    let old = state["reviews"].clone();
+    metrics::apply(state, changes)?;
+    for row in rows {
+        let id = field(row, "id")?;
+        let kind = field(row, "kind")?;
+        if matches!(kind, "gap" | "resolved") {
+            let mut gap = state["missed"][id].clone();
+            gap["id"] = json!(id);
+            emit(conn, "ScheduleGap", &gap, None)?;
+            continue;
+        }
+        // Persist validated evidence, including checked transcript versions and inherited fields.
+        let record = &state["reviews"][id];
+        if record == &old[id] {
+            continue;
+        }
+        let event = match kind {
+            _ if old.get(id).is_some() => "ReviewRecorded",
+            "continue" => "InputLinked",
+            "exclude" => "InputExcluded",
+            _ => "AssignmentStarted",
+        };
+        emit(conn, event, record, None)?;
+    }
+    Ok(())
+}
+
+fn validate(state: &Value, data: &Value) -> Result<String> {
+    let id = field(data, "assignment")?;
+    if state["signals"].get(id).is_none() {
+        return Err("unknown input".into());
+    }
+    let review = &state["reviews"][id];
+    if review["kind"] == "exclude" {
+        return Err("excluded input".into());
+    }
+    Ok(review["parent"].as_str().unwrap_or(id).to_owned())
+}
+
 fn history(conn: &Connection, state: &Value, data: &Value) -> Result<Value> {
     let after = match data.get("after") {
         Some(v) => v
@@ -306,10 +448,135 @@ fn history(conn: &Connection, state: &Value, data: &Value) -> Result<Value> {
     Ok(json!({"events":headers,"through":state["seq"]}))
 }
 
+fn observe(conn: &Connection, state: &Value, data: &Value) -> Result<Value> {
+    let session = data["session"].as_str().unwrap_or_default();
+    let key = data["key"].as_str().unwrap_or_default();
+    if data.as_object().is_none_or(|v| v.len() != 4)
+        || !matches!(data["provider"].as_str(), Some("Claude" | "Codex"))
+        || !matches!(data["phase"].as_str(), Some("UserPromptSubmit" | "Stop"))
+        || !(1..=160).contains(&session.len())
+        || !session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+        || key.len() != 64
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("invalid observation".into());
+    }
+    // Keep the sorted, space-separated JSON bytes used for deduplication by the Python writer.
+    let bytes = format!(
+        r#"{{"key": {}, "phase": {}, "provider": {}, "session": {}}}"#,
+        data["key"], data["phase"], data["provider"], data["session"]
+    );
+    let dedupe = format!("turn:{}", capture::digest(bytes.as_bytes()));
+    if emit(conn, "TurnObserved", data, Some(&dedupe))? {
+        scan(conn, state)?
+    }
+    Ok(json!({"recorded":true}))
+}
+
+fn status(state: &Value, data: &Value) -> Result<Value> {
+    let info = metrics::status(state)?;
+    let mut recent: Vec<_> = object(&state["signals"])?.values().collect();
+    recent.sort_by(|a, b| b["at"].as_str().cmp(&a["at"].as_str()));
+    let session = data["session"].as_str().filter(|s| !s.is_empty());
+    let mut inputs = Vec::new();
+    for item in recent {
+        let id = field(item, "id")?;
+        let review = &state["reviews"][id];
+        if session.is_some_and(|s| item["session"] != s) || review["kind"] == "exclude" {
+            continue;
+        }
+        inputs.push(
+            json!({"id":id,"at":item["at"],"provider":item["provider"],"signal":item["signal"],
+            "assignment":review["parent"].as_str().unwrap_or(id)}),
+        );
+        if inputs.len() == 20 {
+            break;
+        }
+    }
+    let missed = object(&state["missed"])?
+        .values()
+        .filter(|r| r["kind"] == "gap")
+        .count();
+    let mut summary = json!({
+        "through":state["seq"],"all":info["all"],
+        "pending":info["pending"].as_array().ok_or(INVALID)?.len(),
+        "gaps":info["gaps"].as_array().ok_or(INVALID)?.len(),
+        "missed":missed,"inputs":inputs
+    });
+    extend(&mut summary, &metrics::pin())?;
+    Ok(summary)
+}
+
+fn checkpoint(conn: &Connection, state: &Value, data: &Value) -> Result<Value> {
+    let key = validate(state, data)?;
+    if object(data)?.len() != 4
+        || data.get("expected").is_none()
+        || !["next_step", "evidence"].iter().all(|k| {
+            data[k]
+                .as_str()
+                .is_some_and(|s| (1..=280).contains(&s.trim().chars().count()))
+        })
+    {
+        return Err("invalid checkpoint".into());
+    }
+    let revision = state["checkpoints"][&key]["revision"].as_u64().unwrap_or(0);
+    if data["expected"] != revision {
+        return Err("stale checkpoint".into());
+    }
+    let record = json!({"assignment":key,"next_step":data["next_step"],"evidence":data["evidence"],
+                      "revision":revision.checked_add(1).ok_or(INVALID)?});
+    emit(conn, "CheckpointSaved", &record, None)?;
+    Ok(record)
+}
+
+fn resume(state: &Value, data: &Value) -> Result<Value> {
+    let key = validate(state, data)?;
+    let mut results = json!({});
+    if let Some(slots) = state["steps"][&key].as_object() {
+        for (step, record) in slots {
+            results[step] = record["result"].clone();
+        }
+    }
+    let mut reply = json!({"assignment":key,"checkpoint":state["checkpoints"][&key],
+        "steps":results,"outcome":state["reviews"][&key]["outcome"]});
+    extend(&mut reply, &metrics::pin())?;
+    Ok(reply)
+}
+
 pub fn execute(op: &str, data: Value) -> Result<Value> {
-    Register::current()?.transaction(|conn, state| match op {
-        "history" => history(conn, &state, &data),
-        "snapshot" => Ok(state),
-        _ => Err("unknown operation".into()),
+    let db = &mut Register::current()?;
+    db.transaction(|conn, mut state| {
+        if matches!(op, "scan" | "reported" | "reconcile") {
+            scan(conn, &state)?;
+            state = replay(conn)?;
+        }
+        match op {
+            "history" => return history(conn, &state, &data),
+            "observe" => return observe(conn, &state, &data),
+            "review" => {
+                review(conn, &mut state, &data)?;
+                state = replay(conn)?;
+            }
+            "reported" => {
+                let view = metrics::status(&state)?;
+                if view["ready"] != true {
+                    return Err("comparison not ready".into());
+                }
+                let record = json!({"at":metrics::now(),"members":view["members"],"cutoff":state["scanned"]});
+                emit(conn, "ComparisonRecorded", &record, None)?;
+                state = replay(conn)?;
+            }
+            "status" | "reconcile" => return status(&state, &data),
+            "checkpoint" => return checkpoint(conn, &state, &data),
+            "resume" => return resume(&state, &data),
+            "scan" | "snapshot" => (),
+            _ => return Err("unknown operation".into()),
+        }
+        state["sources"] = cache(conn)?;
+        Ok(state)
     })
 }

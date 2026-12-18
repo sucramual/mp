@@ -57,7 +57,7 @@ Publish with `open-pr --no-review`. You take each PR to ready yourself, inline, 
 Before each `wrap_up`, and before you end any turn, check that one of these holds:
 
 - The adapter can wake this session for each open PR, including parked PRs. When it requires an active turn, keep waiting in this turn.
-- The ticket is finished: Close is done.
+- The ticket is finished with all checks verified, or Marcus explicitly cancelled the remaining work. An open run report keeps its wake.
 - Under `/matrix`, you handed off a long wait: the chain status file says `accepted`.
 
 If work is ready, do it now. Otherwise maintain the required waits through the adapter. Under matrix keep receiving messages until the router takes the hand-off or receives the close draft.
@@ -106,5 +106,5 @@ Make reversible choices yourself and continue. Write to the ticket only at the s
 - A merge grant never changes a park, except where an employer overlay merge rule accepts grants. There, `/matrix` queues the PR, not you.
 - Spacelift is read-only for the agent. Never confirm, apply, or discard a Spacelift run.
 - Merge only the reviewed commit: `gh pr merge <pr> --squash --match-head-commit <reviewed SHA>`, or `expectedHeadOid` set to the reviewed SHA with a merge queue. Never pass `--admin`. Never use `gh stack merge`; merge stack layers one at a time, bottom first.
-- At the end, send Marcus one message with every park and its pinned merge command. Give only the call that the merge rules allow for that repository, such as `enqueuePullRequest` with `expectedHeadOid` where an overlay rule forbids `gh pr merge`. Keep each parked PR's watcher running and end the turn. After he merges, run `verify`: a "merged" message is not proof.
+- At the end, send Marcus one message with every park and its pinned merge command. Give only the call that the merge rules allow for that repository, such as `enqueuePullRequest` with `expectedHeadOid` where an overlay rule forbids `gh pr merge`. Keep each parked PR's watcher running. End the turn only if the adapter can wake it. After he merges, run `verify`: a "merged" message is not proof.
 - Done means every Done when item passes on the merged result, not that the PR merged.

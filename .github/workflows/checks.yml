@@ -96,6 +96,7 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           cargo build --locked
+          uv run --frozen pytest -n 0 tests
 
   leaks:
     name: leaks

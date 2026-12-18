@@ -20,6 +20,10 @@ class Settings(BaseModel):
     report: Path
 
     @property
+    def grant(self):
+        return self.database.parent / "preview.stream.json"
+
+    @property
     def repo_url(self):
         return f"https://github.com/{self.repository}"
 
@@ -39,7 +43,7 @@ def settings():
             raise ValueError
     except (ValueError, OSError):
         raise ValueError("Invalid preview configuration. Check fields, absolute paths and file mode 0600.") from None
-    files = [path, cfg.database, cfg.report, cfg.database.parent / "baseline.md"]
+    files = [path, cfg.grant, cfg.database, cfg.report, cfg.database.parent / "baseline.md"]
     if len({p.resolve() for p in files}) != len(files):
         raise ValueError("Keep settings, database, report and baseline paths distinct.")
     return cfg

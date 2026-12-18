@@ -36,8 +36,10 @@ async def call(command, payload):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["init", "tools", *sorted(PUBLIC | PRIVATE)])
+    parser.add_argument("command", choices=["init", "enroll", "tools", *sorted(PUBLIC | PRIVATE)])
     parser.add_argument("--after")
+    parser.add_argument("--stream")
+    parser.add_argument("--grant", type=Path)
     args = parser.parse_args()
     if args.command == "init":
         from assignments import initialize
@@ -45,6 +47,14 @@ def main():
         if not args.after:
             parser.error("init requires --after with an explicit UTC cutoff")
         value = initialize(args.after)
+    elif args.command == "enroll":
+        import streams
+        from assignments import database
+
+        if not args.stream or not args.grant:
+            parser.error("enroll requires --stream and an absolute --grant path")
+        streams.enroll(database(), args.stream, args.grant)
+        value = {"stream": args.stream}
     else:
         if args.command in ("tools", "scan", "snapshot", "reported"):
             data = {}

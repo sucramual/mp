@@ -2,7 +2,7 @@
 
 Claude Code and Codex can use one local Model Context Protocol (MCP) server over standard input and output. Both clients write to the same SQLite event stream. A second client can recover a checkpoint and read the receipt for a completed step.
 
-[Client instructions](../../agents/guides/assignments.md) · [Metrics v0.1](../../agents/metrics.md) · [Preview pilot](preview/README.md)
+[Client instructions](../../agents/guides/assignments.md) · [Metrics v0.1](../../agents/metrics.md) · [Preview task](../preview-monitor/README.md)
 
 ## Install on one Mac
 
@@ -60,6 +60,32 @@ For each start record Unfinished, Unknown, Blocked, Missed, Assisted or Unattend
 
 `client.py snapshot` replays the event stream. The cache only accelerates transcript lookup. `client.py reported` rescans and freezes the first 20 comparable starts once. It keeps all ongoing records. Scheduling and private reports belong to the local operator.
 
+## Private task streams
+
+A recurring task can keep its own events in the same assignment register. A stream is an ordered sequence of events for one task. Each stream has its own sequence numbers. The shared server stores task data in `task_events`. It cannot change assignment approvals, completion scores or action receipts through these calls.
+
+Use `client.py enroll --stream NAME --grant ABSOLUTE_PATH` locally. It prepares the table in an existing assignment register and creates an owner-only file that selects one stream. A grant contains `database`, `stream`, `write` and an optional `expires_at` in Unix seconds. Require mode 0600 on the grant and database. Keep the state directory private. Anyone controlling this local account can also access the files.
+
+The [client](stream_client.py) launches `server.py --task ABSOLUTE_PATH` over standard input and output. Only this mode exposes the following calls. Other MCP clients cannot select a task by passing a path or a stream name.
+
+- `mp_stream_read()` returns the version and ordered events. The first sequence number is 1.
+- `mp_stream_append(expected, events)` commits 1 to 10,000 events in one transaction. Each has an `at` UTC timestamp, a `type` and `data`. The client encodes the data as JSON object text to preserve nested values. Send identical bytes on a retry. An exact retry returns the original version. Other stale writes return `version conflict`. Read again before deciding what to do.
+- A revoked or expired grant stops access. Changing the destination requires a new session. A missing register never causes automatic initialization.
+
+The task owns external evidence checks and the rules for accepting a result. The shared stream never runs a caller-supplied command. See [the first client](../preview-monitor/README.md).
+
 ## Verification
 
-Run the repository checks. Use the installed Python to run `-B -m unittest test_transport` here and `-B -m unittest discover` in the preview directory. These checks use isolated state. Never point tests at a live database.
+Use the Python environment above. Keep tests on isolated data. The Rust candidate implements only the private task protocol. Setting `MP_STREAM_BIN` selects an executable for this comparison. The default is the Python server.
+
+```sh
+"$py" -B -m unittest test_transport test_stream
+(cd ../preview-monitor && "$py" -B -m unittest discover)
+(cd rust-stream && cargo test --locked && cargo build --locked --release)
+export MP_STREAM_BIN="$PWD/rust-stream/target/release/mp-stream"
+"$py" -B -m unittest test_stream
+(cd ../preview-monitor && "$py" -B -m unittest discover)
+unset MP_STREAM_BIN
+```
+
+Both candidates replay the whole task stream. The trial covers small local histories, interrupted commits, competing writers, duplicate calls and local access changes. It does not test external writes or provider token renewal.

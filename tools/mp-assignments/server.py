@@ -62,6 +62,13 @@ def mp_resume(assignment: str) -> dict:
 
 if __name__ == "__main__":
     os.umask(0o077)
+    if len(sys.argv) == 3 and sys.argv[1] == "--task":
+        from pathlib import Path
+
+        import streams
+
+        streams.serve(Path(sys.argv[2]))
+        sys.exit(0)
     if sys.argv[1:] == ["--observer"]:
 
         @mcp.tool()

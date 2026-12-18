@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_settings import START, write_settings
+from test_settings import START, prepare_stream, write_settings
 
 ROOT = Path(__file__).resolve().parent
 END = "2026-12-10T11:00:00Z"
@@ -46,11 +46,12 @@ class Pilot(unittest.TestCase):
     def setUpClass(cls):
         cls.dir = tempfile.TemporaryDirectory()
         cls.base = Path(cls.dir.name)
-        cls.app = cls.base / "pilot"
+        cls.app = cls.base / "preview-monitor"
         cls.app.mkdir()
-        for f in ("server.py", "ledger.py", "client.py", "collect.py", "settings.py", "evidence.py"):
+        for f in ("monitor.py", "ledger.py", "client.py", "collect.py", "settings.py", "evidence.py"):
             shutil.copy(ROOT / f, cls.app / f)
-        server = cls.app / "server.py"
+        (cls.base / "mp-assignments").symlink_to(ROOT.parent / "mp-assignments", target_is_directory=True)
+        server = cls.app / "client.py"
         server.write_text('import ledger\nledger.now = lambda: "2026-12-20T00:00:00Z"\n' + server.read_text())
         gh = cls.app / "gh"
         gh.write_text(
@@ -80,6 +81,8 @@ print(Path(__file__).with_name(name + ".json").read_text())
     def setUp(self):
         if (self.base / "state").exists():
             shutil.rmtree(self.base / "state")
+        (self.base / "assignments.db").unlink(missing_ok=True)
+        prepare_stream(self.base)
         self.report.write_text("# Existing report\n")
 
         def job(rid, jid, name, outcome="success"):
@@ -108,7 +111,8 @@ print(Path(__file__).with_name(name + ".json").read_text())
         self.log(111, 330)
         self.log(130, 331)
         self.call("init")
-        self.assertTrue((self.base / "state" / "events.db").is_file())
+        self.assertTrue((self.base / "assignments.db").is_file())
+        self.assertFalse((self.base / "state" / "events.db").exists())
         self.assertEqual((self.base / "state" / "baseline.md").read_text(), "# Existing report\n")
         self.call("scan", SCAN)
 
@@ -335,6 +339,26 @@ print(Path(__file__).with_name(name + ".json").read_text())
         self.assertEqual(self.call("review", review), done)
         self.call("review", dict(review, intervention="none"), "conflicting")
         self.assertEqual(self.call("status"), done)
+
+    def test_stale_commit_in_blocked_check_survives_restart_and_corrected_preview(self):
+        from test_refusal import HEAD, NAMED, STALE
+
+        self.comment(330, STALE)
+        first = self.call("finding", dict(REFUSAL, kind="unknown"))
+        self.assertEqual(first["open"][0]["kind"], "unknown")
+        self.call("block", dict(source="worker", reason="Cannot classify a stale SHA"))
+        self.comment(331, self.ready.replace(NAMED, HEAD))
+        view = self.call("reconcile")
+        self.assertEqual(view["evidence_gaps"], [])
+        self.assertEqual(view["receipts"], [])
+        self.assertEqual([(r["kind"], r["sha"]) for r in view["open"]], [("rejected", NAMED)])
+        self.assertIn("worker", view["blocks"])
+        self.call("restore", dict(source="worker", evidence="Verified stale refusal against bot and job"))
+        self.comment(331, self.ready)
+        fixed = self.call("reconcile")
+        self.assertEqual(fixed["receipts"], [PROOF])
+        self.assertEqual(fixed["blocks"], {})
+        self.assertEqual(self.call("reconcile"), fixed)
 
 
 if __name__ == "__main__":

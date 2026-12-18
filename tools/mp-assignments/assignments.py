@@ -11,6 +11,7 @@ from pathlib import Path
 import actions
 import capture
 import measurements as metrics
+import streams
 from measurements import PIN, now, require
 
 
@@ -43,6 +44,7 @@ def initialize(after):
         CREATE TRIGGER retained BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'append only'); END;
         CREATE TABLE cache(id INTEGER PRIMARY KEY,data TEXT NOT NULL);
         """)
+        streams.prepare(conn)
         emit(conn, "TrackingStarted", dict(after=stamp, **PIN))
     return dict(after=stamp, **PIN)
 

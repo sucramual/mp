@@ -1,0 +1,17 @@
+[package]
+name = "mp-stream"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rmcp = { version = "3", default-features = false, features = ["server", "transport-io"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustix = { version = "1", features = ["process", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
+

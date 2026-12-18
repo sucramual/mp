@@ -43,6 +43,26 @@ def jobs(run, attempt):
     return rows
 
 
+def refusal(body):
+    """Return the requested commit and a short explanation without copying the comment."""
+    head = re.search(r"The head is `([0-9a-f]{40})`\.", body)
+    if not head:
+        return
+    if body.startswith("This `/preview` names no full commit SHA."):
+        return head[1], "The gate refused a command without a full reviewed commit SHA."
+    named = re.match(r"This `/preview` names `([0-9a-f]{40})`", body)
+    if not named or named[1] == head[1]:
+        return
+    requested, current = named[1], head[1]
+    if " ".join(body.split()) == (
+        f"This `/preview` names `{requested}`, which is not the head of this pull request. "
+        f"Review the new commits first: {settings().repo_url}/compare/{requested}...{current}. "
+        f"The head is `{current}`. "
+        "If you reviewed that commit, comment `/preview <sha>` with its SHA and any pages after it."
+    ):
+        return requested, "The preview gate refused a commit that was no longer the PR head."
+
+
 def bot_comment(job, cid, pr, sha, *, ready):
     comment = read(f"issues/comments/{cid}")
     if (
@@ -57,7 +77,7 @@ def bot_comment(job, cid, pr, sha, *, ready):
         prefix = f"Preview for `{sha}`: https://pr-{pr}.{settings().preview_host}/"
         if not any(line.startswith(prefix) for line in body.splitlines()) or "\nReady after " not in body:
             raise ValueError(MISMATCH)
-    elif not (body.startswith("This `/preview` names no full commit SHA.") and f"The head is `{sha}`." in body):
+    elif not (request := refusal(body)) or request[0] != sha:
         raise ValueError(MISMATCH)
     # Several GitHub Actions workflows can report on the same PR and commit. Bind this exact comment to its job.
     log = read(f"actions/jobs/{job['id']}/logs", log=True)
@@ -106,22 +126,25 @@ def reported_comment(job):
 def discover_refusal(item):
     run, attempt = item["run"], item["attempt"]
     gates = [j for j in jobs(run, attempt) if j["name"] == "gate" and j["conclusion"] == "failure"]
-    if len(gates) != 1 or not (ref := reported_comment(gates[0])):
+    if len(gates) != 1 or item.get("job") not in (None, gates[0]["id"]):
+        return
+    if not (ref := reported_comment(gates[0])):
         return
     pr, cid = ref
-    body = read(f"issues/comments/{cid}")["body"]
-    sha = re.search(r"The head is `([0-9a-f]{40})`\.", body)
-    if not sha or not body.startswith("This `/preview` names no full commit SHA."):
+    if item.get("pr") not in (None, pr) or item.get("refusal_comment") not in (None, cid):
+        return
+    request = refusal(read(f"issues/comments/{cid}")["body"])
+    if not request or item.get("sha") not in (None, request[0]):
         return
     return ledger.Finding(
         run=run,
         attempt=attempt,
         pr=pr,
-        sha=sha[1],
+        sha=request[0],
         job=gates[0]["id"],
         refusal_comment=cid,
         kind="rejected",
-        evidence="The gate refused a command without a full reviewed commit SHA.",
+        evidence=request[1],
         next_step="Verify a later preview for the same PR and commit.",
     ).model_dump()
 
@@ -146,16 +169,16 @@ def discover_success(r):
             )
 
 
-def reconcile():
-    runs, items = ledger.observations()
+def reconcile(monitor):
+    runs, items = monitor.observations()
     waiting, errors = [], set()
     for item in items:
         if item["kind"] == "rejected":
             waiting.append(item)
-        elif item["kind"] == "unreviewed":
+        elif item["kind"] in ("unreviewed", "unknown"):
             try:
                 if f := discover_refusal(item):
-                    ledger.execute("finding", f, verify=finding)
+                    monitor.execute("finding", f, verify=finding)
                     waiting.append(f)
             except (KeyError, ValueError, TypeError):
                 errors.add(item["run"])
@@ -173,8 +196,8 @@ def reconcile():
                 if (f["pr"], f["sha"]) != (candidate["pr"], candidate["sha"]):
                     continue
                 proof = ledger.Proof(run=f["run"], attempt=f["attempt"], **candidate)
-                ledger.execute("recover", proof.model_dump(), verify=recovery)
+                monitor.execute("recover", proof.model_dump(), verify=recovery)
                 waiting.remove(f)
         except (KeyError, ValueError, TypeError):
             errors.add(r["id"])
-    return ledger.execute("status") | {"evidence_gaps": sorted(errors)}
+    return monitor.execute("status") | {"evidence_gaps": sorted(errors)}

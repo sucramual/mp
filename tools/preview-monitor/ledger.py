@@ -3,10 +3,8 @@
 import hashlib
 import json
 import os
-import sqlite3
 import tempfile
 from collections import Counter
-from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
@@ -21,7 +19,7 @@ Note = Annotated[str, Field(min_length=1, max_length=420, pattern=r"^[^\r\n]+$")
 
 
 class Record(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, hide_input_in_errors=True)
 
 
 class Run(Record):
@@ -156,8 +154,8 @@ def encode(obj):
 
 
 class Ledger:
-    def __init__(self, con):
-        self.con = con
+    def __init__(self, events):
+        self.pending = []
         self.version = 0
         self.runs = {}
         self.failures = {}
@@ -169,12 +167,14 @@ class Ledger:
         self.last_scan = self.last_review = 0
         self.through = settings().start
         self.requests = set()
-        for seq, kind, encoded in con.execute("SELECT seq,kind,payload FROM events ORDER BY seq"):
-            if seq != self.version + 1:
+        for event in events:
+            if event["seq"] != self.version + 1:
                 raise ValueError("broken event sequence")
-            self.apply(kind, json.loads(encoded))
+            self.apply(event["type"], event["data"])
         if not self.version:
             raise ValueError("missing initialization event")
+        if events[0]["data"] == {"start": settings().start} and not any(e["type"] == "TargetBound" for e in events):
+            raise ValueError("unbound preview target")
 
     def apply(self, kind, data):
         if self.version == 0:
@@ -184,6 +184,9 @@ class Ledger:
             if data != {"start": settings().start} and data != settings().target():
                 raise ValueError("preview target mismatch")
             self.through = data["start"]
+        elif kind == "TargetBound":
+            if data != settings().target():
+                raise ValueError("preview target mismatch")
         elif kind == "RunObserved":
             self.runs[data["id"]] = data
             if data["state"] in ("failure", "other"):
@@ -218,7 +221,7 @@ class Ledger:
         self.version += 1
 
     def emit(self, kind, data):
-        self.con.execute("INSERT INTO events(at,kind,payload) VALUES (?,?,?)", (now(), kind, encode(data)))
+        self.pending.append(dict(at=now(), type=kind, data=data))
         self.apply(kind, data)
 
     def scan(self, data):
@@ -583,70 +586,3 @@ def publish(view):
         f.flush()
         os.fsync(f.fileno())
     os.replace(f.name, report)
-
-
-def initialize():
-    cfg = settings()
-    database, report = cfg.database, cfg.report
-    database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if database.exists():
-        raise ValueError("ledger already exists")
-    baseline = database.parent / "baseline.md"
-    if report.exists() and not baseline.exists():
-        baseline.write_text(report.read_text())
-    with closing(sqlite3.connect(database)) as con, con:
-        con.executescript("""
-            CREATE TABLE events(seq INTEGER PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);
-            CREATE TRIGGER immutable_update BEFORE UPDATE ON events BEGIN SELECT RAISE(ABORT,'append only'); END;
-            CREATE TRIGGER immutable_delete BEFORE DELETE ON events BEGIN SELECT RAISE(ABORT,'append only'); END;
-        """)
-        con.execute("INSERT INTO events VALUES (1,?,?,?)", (now(), "PilotStarted", encode(cfg.target())))
-    return {"initialized": True}
-
-
-def execute(op, data=None, *, verify=None):
-    database = settings().database
-    if not database.is_file():
-        raise ValueError("missing ledger, restore it before continuing")
-    with closing(sqlite3.connect(database.as_uri() + "?mode=rw", uri=True, timeout=15)) as con:
-        if op == "history":
-            Ledger(con)  # Check the target and event sequence before returning any page.
-            recs = con.execute(
-                "SELECT seq,at,kind,payload FROM events WHERE seq>? ORDER BY seq LIMIT 100", (data["after"],)
-            )
-            return {"events": [dict(seq=i, at=t, type=k, data=json.loads(d)) for i, t, k, d in recs]}
-        if verify:
-            before = Ledger(con)
-            check = {"finding": before.finding, "recover": before.recover}[op]
-            if check(data, preview=True):
-                verify(data)
-            else:
-                op = "status"
-        with con:
-            con.execute("BEGIN IMMEDIATE")
-            ledger = Ledger(con)
-            if op == "begin":
-                ledger.begin()
-            elif op != "status":
-                {
-                    "scan": ledger.scan,
-                    "finding": ledger.finding,
-                    "recover": ledger.recover,
-                    "block": ledger.block,
-                    "restore": ledger.restore,
-                    "review": ledger.review,
-                    "finish": ledger.finish,
-                }[op](data)
-        # A crash after commit can leave only the derived report stale. Serialize rebuilds too.
-        with con:
-            con.execute("BEGIN IMMEDIATE")
-            view = Ledger(con).summary()
-            publish(view)
-            return view
-
-
-def observations():
-    """Read only the local run observations for a reconciliation pass."""
-    with closing(sqlite3.connect(settings().database.as_uri() + "?mode=ro", uri=True)) as con:
-        ledger = Ledger(con)
-        return ledger.runs, ledger.summary()["open"]

@@ -14,6 +14,9 @@ use std::{
     sync::LazyLock,
 };
 
+#[cfg(test)]
+mod tests;
+
 const MARKER: &str = "mp-metrics-observer-";
 const CONTEXT: &[&str] = &[
     "# AGENTS.md instructions",

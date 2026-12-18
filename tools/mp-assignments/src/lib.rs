@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod store;
 use std::{env, path::PathBuf};
 
 pub type Result<T, E = String> = std::result::Result<T, E>;
